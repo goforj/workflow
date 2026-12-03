@@ -14,6 +14,8 @@ The store atomically commits the next deadline and run state. A parked timer kee
 
 The Queue adapter submits due run IDs. Schedule periodic scans even if another caller dispatches after sending a signal. Multiple scans can submit the same ID, so a worker claims the stored record before running it. A claimed run is due again after its lease expires. The store rejects stale worker writes after a new claim. If a worker cannot find a definition, the run becomes due again when that claim expires. Other runs can advance while the registration is fixed. Set the lease long enough for one advance, and pass the supplied context through to I/O.
 
+Use `Adapter.WithPublisher` when the queue requires an explicit destination or when the scheduler publishes through a producer-only handle. The adapter keeps the worker registration on the original queue.
+
 Use `WithRetry` on a step to record failures and park the run until its backoff expires. Attempts count the initial call. If a worker exits before committing the failed attempt, the failure cannot consume the saved attempt budget. A worker shutdown also leaves that budget available for recovery.
 
 Inspect a failed run with `Engine.Inspect`. `Engine.Retry` resets the unsuccessful step's attempt budget and keeps completed checkpoints. The failure status records a category, and application logs own the error details.

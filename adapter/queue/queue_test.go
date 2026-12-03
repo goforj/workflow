@@ -68,6 +68,41 @@ func TestInvalidQueuePayloads(t *testing.T) {
 	}
 }
 
+// TestPublisherKeepsCallerRouting verifies that a dedicated producer can route
+// the job without changing which worker handles advancement.
+func TestPublisherKeepsCallerRouting(t *testing.T) {
+	ctx := t.Context()
+	engine, err := workflow.New(workflow.NewMemoryStore(), workflow.Config{})
+	require(t, err, nil)
+	worker, err := queue.NewSync()
+	require(t, err, nil)
+	base, err := New(engine, worker, "workflow:advance")
+	require(t, err, nil)
+	_, err = base.WithPublisher(nil)
+	require(t, err, workflow.ErrInvalid)
+	publishes := 0
+	adapter, err := base.WithPublisher(func(got context.Context, job queue.Job) error {
+		if got != ctx || job.Type != "workflow:advance" {
+			t.Fatalf("unexpected workflow publication for job %q", job.Type)
+		}
+		publishes++
+		_, err := worker.WithContext(got).Dispatch(job.OnQueue("custom"))
+		return err
+	})
+	require(t, err, nil)
+	adapter.Register()
+	require(t, worker.StartWorkers(ctx), nil)
+	t.Cleanup(func() { require(t, worker.Shutdown(context.WithoutCancel(ctx)), nil) })
+	require(t, workflow.Register(engine, "review", func(*workflow.Run, int) error { return nil }), nil)
+	require(t, engine.Start(ctx, "routed", "review", 1), nil)
+	require(t, adapter.DispatchDue(ctx, 1), nil)
+	require(t, engine.Start(ctx, "direct", "review", 2), nil)
+	require(t, base.DispatchDue(ctx, 1), nil)
+	if publishes != 1 {
+		t.Fatalf("custom publications = %d", publishes)
+	}
+}
+
 // require keeps any queue or workflow error tied to the call that produced it.
 func require(t *testing.T, got, want error) {
 	t.Helper()
