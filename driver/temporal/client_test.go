@@ -21,6 +21,8 @@ type sdkStub struct {
 	client.Client
 	execute  func(context.Context, client.StartWorkflowOptions, any, ...any) (client.WorkflowRun, error)
 	describe func(context.Context, string, string) (*workflowservice.DescribeWorkflowExecutionResponse, error)
+	list     func(context.Context, *workflowservice.ListWorkflowExecutionsRequest) (*workflowservice.ListWorkflowExecutionsResponse, error)
+	history  func(context.Context, string, string, bool, enums.HistoryEventFilterType) client.HistoryEventIterator
 	signal   func(context.Context, string, string, string, any) error
 	cancel   func(context.Context, string, string) error
 	get      func(context.Context, string, string) client.WorkflowRun
@@ -34,6 +36,16 @@ func (s sdkStub) ExecuteWorkflow(ctx context.Context, options client.StartWorkfl
 // DescribeWorkflowExecution lets tests exercise native response validation.
 func (s sdkStub) DescribeWorkflowExecution(ctx context.Context, id, runID string) (*workflowservice.DescribeWorkflowExecutionResponse, error) {
 	return s.describe(ctx, id, runID)
+}
+
+// ListWorkflow captures the actual Visibility request.
+func (s sdkStub) ListWorkflow(ctx context.Context, request *workflowservice.ListWorkflowExecutionsRequest) (*workflowservice.ListWorkflowExecutionsResponse, error) {
+	return s.list(ctx, request)
+}
+
+// GetWorkflowHistory lets tests verify that history targets one exact run.
+func (s sdkStub) GetWorkflowHistory(ctx context.Context, id, runID string, poll bool, filter enums.HistoryEventFilterType) client.HistoryEventIterator {
+	return s.history(ctx, id, runID, poll, filter)
 }
 
 // SignalWorkflow exposes the current-run routing sent to the SDK.

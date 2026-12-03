@@ -105,6 +105,7 @@ See [Temporal runtime behavior](docs/temporal.md) for run IDs, signals, cancella
 | **Advance** | [Engine.Advance](#engine-advance) · [Engine.Inspect](#engine-inspect) |
 | **Resume** | [Engine.Signal](#engine-signal) · [Engine.Due](#engine-due) |
 | **Operate** | [WithRetry](#with-retry) · [Engine.Cancel](#engine-cancel) |
+| **Temporal operations** | [ListExecutions](#list-executions) · [InspectExecution](#inspect-execution) |
 
 ### Define
 
@@ -251,6 +252,45 @@ if err != nil {
 fmt.Printf("%s is %s\n", stopped.ID, stopped.Status)
 // INV-1043 is canceled
 ```
+
+### Temporal operations
+
+<a name="list-executions"></a><a name="inspect-execution"></a>
+
+#### ListExecutions · InspectExecution
+
+Find a failed run by definition and status, then inspect the exact execution returned by Temporal. Run `go -C examples/temporal run ./approval -diagnose` against a development service to see the failed activity and its attempt count.
+
+```go
+func findFailedApproval(ctx context.Context, runs *temporal.Client, taskQueue string) (temporal.ExecutionDetails, error) {
+	filter := temporal.ListOptions{
+		Definition: approvalDefinition,
+		TaskQueue:  taskQueue,
+		Status:     enums.WORKFLOW_EXECUTION_STATUS_FAILED,
+		PageSize:   1,
+	}
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+
+	for {
+		page, err := runs.ListExecutions(ctx, filter)
+		if err != nil {
+			return temporal.ExecutionDetails{}, err
+		}
+		if len(page.Executions) > 0 {
+			return runs.InspectExecution(ctx, page.Executions[0].Ref)
+		}
+		select {
+		case <-ctx.Done():
+			return temporal.ExecutionDetails{}, ctx.Err()
+		case <-ticker.C:
+		}
+	}
+}
+
+```
+
+See the [operator contract](docs/temporal.md#inspect-failed-executions) for pagination, pending attempts, and history limits.
 
 ## Development
 

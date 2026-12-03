@@ -51,6 +51,11 @@ func main() {
 }
 EOF_GO
 
+copy_temporal_example() {
+	source_dir="$repo_root/examples/temporal/approval"
+	cp "$source_dir/main.go" "$source_dir/definition.go" "$source_dir/diagnose.go" "$1"
+}
+
 for composition in core sqlite queue temporal combined; do
 	mkdir "$target/$composition"
 	cd "$target/$composition"
@@ -71,7 +76,7 @@ for composition in core sqlite queue temporal combined; do
 			;;
 		temporal)
 			go mod edit -require="github.com/goforj/workflow/driver/temporal@$version"
-			cp "$repo_root/examples/temporal/approval/main.go" "$repo_root/examples/temporal/approval/definition.go" .
+			copy_temporal_example .
 			;;
 		combined)
 			go mod edit -require="github.com/goforj/workflow/driver/sqlite@$version" \
@@ -80,7 +85,7 @@ for composition in core sqlite queue temporal combined; do
 			mkdir approval queue temporal
 			cp "$repo_root/examples/approval/main.go" approval/main.go
 			cp "$repo_root/examples/queue/main.go" queue/main.go
-			cp "$repo_root/examples/temporal/approval/main.go" "$repo_root/examples/temporal/approval/definition.go" temporal/
+			copy_temporal_example temporal/
 			;;
 	esac
 	go mod tidy

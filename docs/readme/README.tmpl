@@ -59,6 +59,7 @@ See [Temporal runtime behavior](docs/temporal.md) for run IDs, signals, cancella
 | **Advance** | [Engine.Advance](#engine-advance) · [Engine.Inspect](#engine-inspect) |
 | **Resume** | [Engine.Signal](#engine-signal) · [Engine.Due](#engine-due) |
 | **Operate** | [WithRetry](#with-retry) · [Engine.Cancel](#engine-cancel) |
+| **Temporal operations** | [ListExecutions](#list-executions) · [InspectExecution](#inspect-execution) |
 
 ### Define
 
@@ -131,6 +132,20 @@ Cancel an unfinished run by ID. A worker can no longer commit progress after can
 ```go
 {{ snippet "cancel-run" "Cancel" }}
 ```
+
+### Temporal operations
+
+<a name="list-executions"></a><a name="inspect-execution"></a>
+
+#### ListExecutions · InspectExecution
+
+Find a failed run by definition and status, then inspect the exact execution returned by Temporal. Run `go -C examples/temporal run ./approval -diagnose` against a development service to see the failed activity and its attempt count.
+
+```go
+{{ snippet "temporal-operator" "ListExecutions" "InspectExecution" }}
+```
+
+See the [operator contract](docs/temporal.md#inspect-failed-executions) for pagination, pending attempts, and history limits.
 
 ## Development
 

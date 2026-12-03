@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"log"
@@ -20,9 +21,11 @@ import (
 
 // main runs the native approval workflow against a Temporal development service.
 func main() {
+	diagnose := flag.Bool("diagnose", false, "find and inspect a failed approval")
+	flag.Parse()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	if err := example(ctx, os.Stdout, endpoint()); err != nil {
+	if err := example(ctx, os.Stdout, endpoint(), *diagnose); err != nil {
 		log.Fatal(err)
 	}
 }
@@ -36,7 +39,7 @@ func endpoint() string {
 }
 
 // example borrows the same SDK client for worker registration and run operations.
-func example(ctx context.Context, out io.Writer, address string) error {
+func example(ctx context.Context, out io.Writer, address string, diagnose bool) error {
 	sdk, err := client.DialContext(ctx, client.Options{
 		HostPort: address,
 		Logger:   temporallog.NewStructuredLogger(slog.New(slog.DiscardHandler)),
@@ -49,6 +52,9 @@ func example(ctx context.Context, out io.Writer, address string) error {
 	taskQueue := "expense-approvals-" + rand.Text()
 	host := worker.New(sdk, taskQueue, worker.Options{})
 	registerApproval(host, func(_ context.Context, expense Expense) error {
+		if diagnose {
+			return errors.New("notification provider unavailable")
+		}
 		_, err := fmt.Fprintf(out, "Requested approval for %s from %s (%d cents)\n",
 			expense.ID, expense.Reviewer, expense.AmountCents)
 		return err
@@ -57,6 +63,9 @@ func example(ctx context.Context, out io.Writer, address string) error {
 		return err
 	}
 	defer host.Stop()
+	if diagnose {
+		return diagnoseApproval(ctx, out, sdk, taskQueue)
+	}
 
 	// begin temporal-client
 	native, err := temporal.New(sdk, taskQueue)

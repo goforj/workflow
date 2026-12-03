@@ -28,10 +28,17 @@ if ! go -C examples/temporal test -race -count=1 -tags=integration ./approval ||
 	docker logs "$container" >&2
 	exit 1
 fi
-actual=$(go -C examples/temporal run ./approval)
-expected=$(awk '/^\/\/ Output:$/ { output=1; next } output && /^\/\/ / { sub(/^\/\/ /, ""); print }' 	examples/temporal/approval/main.go)
-if [ "$actual" != "$expected" ]; then
-	printf 'Temporal approval example output differs.\nExpected:\n%s\nActual:\n%s\n' "$expected" "$actual" >&2
-	exit 1
-fi
-printf '%s\n' "$actual"
+check_example() {
+	source_file=$1
+	shift
+	actual=$(go -C examples/temporal run ./approval "$@")
+	expected=$(awk '/^\/\/ Output:$/ { output=1; next } output && /^\/\/ / { sub(/^\/\/ /, ""); print }' "$source_file")
+	if [ "$actual" != "$expected" ]; then
+		printf 'Temporal approval example output differs.\nExpected:\n%s\nActual:\n%s\n' "$expected" "$actual" >&2
+		exit 1
+	fi
+	printf '%s\n' "$actual"
+}
+
+check_example examples/temporal/approval/main.go
+check_example examples/temporal/approval/diagnose.go -diagnose

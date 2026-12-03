@@ -71,14 +71,11 @@ func (c *Client) Inspect(ctx context.Context, id string) (workflow.Snapshot, err
 	if !validName(id) {
 		return workflow.Snapshot{}, workflow.ErrInvalid
 	}
-	response, err := c.sdk.DescribeWorkflowExecution(ctx, id, "")
+	response, err := c.describeExecution(ctx, ExecutionRef{WorkflowID: id})
 	if err != nil {
-		return workflow.Snapshot{}, translate(err)
+		return workflow.Snapshot{}, err
 	}
 	info := response.GetWorkflowExecutionInfo()
-	if info.GetExecution().GetWorkflowId() != id || info.GetExecution().GetRunId() == "" || info.GetType().GetName() == "" {
-		return workflow.Snapshot{}, workflow.ErrState
-	}
 	state, failure := snapshotStatus(info.GetStatus())
 	if state == "" {
 		return workflow.Snapshot{}, workflow.ErrState
