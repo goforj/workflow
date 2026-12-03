@@ -18,7 +18,9 @@ Use `Adapter.WithPublisher` when the queue requires an explicit destination or w
 
 Use `WithRetry` on a step to record failures and park the run until its backoff expires. Attempts count the initial call. If a worker exits before committing the failed attempt, the failure cannot consume the saved attempt budget. A worker shutdown also leaves that budget available for recovery.
 
-Inspect a failed run with `Engine.Inspect`. `Engine.Retry` resets the unsuccessful step's attempt budget and keeps completed checkpoints. The failure status records a category, and application logs own the error details.
+Use `Engine.InspectRun` to read the run status and saved checkpoints from one revision. Checkpoints appear in name order. Inspection includes wait deadlines and recorded retry counts. It omits inputs, results, and signal values. An operation that fails before saving a checkpoint is visible through the run's failure category. Application logs own the error details.
+
+`Engine.Retry` makes a failed run due again under the same ID. It gives failed steps a new attempt budget and keeps completed checkpoints. The worker still advances the run through its normal scheduling path.
 
 Use `Engine.Cancel` to clear a pending wake-up and revoke the worker's claim. Repeating cancellation is safe. An external call already in progress can still complete. The canceled worker cannot commit its result or begin another step.
 

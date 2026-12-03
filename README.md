@@ -170,7 +170,7 @@ See [Temporal runtime behavior](docs/temporal.md) for run IDs, signals, cancella
 | **Advance** | [Engine.Advance](#engine-advance) · [Engine.Inspect](#engine-inspect) |
 | **Resume** | [Engine.Signal](#engine-signal) · [Engine.Due](#engine-due) |
 | **Read output** | [Engine.Result](#engine-result) |
-| **Operate** | [WithRetry](#with-retry) · [Engine.Cancel](#engine-cancel) |
+| **Operate** | [WithRetry](#with-retry) · [Engine.InspectRun](#engine-inspect-run) · [Engine.Retry](#engine-retry) · [Engine.Cancel](#engine-cancel) |
 | **Temporal operations** | [ListExecutions](#list-executions) · [InspectExecution](#inspect-execution) · [ResetFailedExecution](#reset-failed-execution) |
 
 ### Define
@@ -312,9 +312,45 @@ Give an external call an attempt budget and a backoff. The run parks between att
 
 ```go
 return func(run *workflow.Run, invoice Invoice) error {
+	if err := run.Do("record export request", func(context.Context) error {
+		_, err := fmt.Printf("Recorded export request for %s\n", invoice.Number)
+		// Recorded export request for INV-1042
+		return err
+	}); err != nil {
+		return err
+	}
 	return run.Do("export invoice", func(ctx context.Context) error {
 		return send(ctx, invoice)
 	}, workflow.WithRetry(3, time.Minute))
+}
+```
+
+<a name="engine-inspect-run"></a><a name="engine-retry"></a>
+
+#### Engine.InspectRun · Engine.Retry
+
+Read the run status and saved checkpoints from the same revision. After repairing the dependency, retry the failed run under its existing ID. The worker reuses completed checkpoints and gives failed steps a fresh attempt budget.
+
+```go
+failed, err := engine.InspectRun(ctx, invoice.Number)
+if err != nil {
+	return err
+}
+if failed.Run.Status != workflow.Failed {
+	return fmt.Errorf("expected failed export, got %s", failed.Run.Status)
+}
+for _, checkpoint := range failed.Checkpoints {
+	if checkpoint.Status == workflow.CheckpointExhausted {
+		fmt.Printf("%s exhausted %d attempts\n", checkpoint.Name, checkpoint.FailedAttempts)
+		// export invoice exhausted 3 attempts
+	}
+}
+ledgerAvailable = true
+if err := engine.Retry(ctx, failed.Run.ID); err != nil {
+	return err
+}
+if err := engine.Advance(ctx, failed.Run.ID); err != nil {
+	return err
 }
 ```
 

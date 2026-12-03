@@ -60,7 +60,7 @@ See [Temporal runtime behavior](docs/temporal.md) for run IDs, signals, cancella
 | **Advance** | [Engine.Advance](#engine-advance) · [Engine.Inspect](#engine-inspect) |
 | **Resume** | [Engine.Signal](#engine-signal) · [Engine.Due](#engine-due) |
 | **Read output** | [Engine.Result](#engine-result) |
-| **Operate** | [WithRetry](#with-retry) · [Engine.Cancel](#engine-cancel) |
+| **Operate** | [WithRetry](#with-retry) · [Engine.InspectRun](#engine-inspect-run) · [Engine.Retry](#engine-retry) · [Engine.Cancel](#engine-cancel) |
 | **Temporal operations** | [ListExecutions](#list-executions) · [InspectExecution](#inspect-execution) · [ResetFailedExecution](#reset-failed-execution) |
 
 ### Define
@@ -135,6 +135,16 @@ Give an external call an attempt budget and a backoff. The run parks between att
 
 ```go
 {{ snippet "retry-step" "WithRetry" }}
+```
+
+<a name="engine-inspect-run"></a><a name="engine-retry"></a>
+
+#### Engine.InspectRun · Engine.Retry
+
+Read the run status and saved checkpoints from the same revision. After repairing the dependency, retry the failed run under its existing ID. The worker reuses completed checkpoints and gives failed steps a fresh attempt budget.
+
+```go
+{{ snippet "inspect-retry" "InspectRun" "Retry" }}
 ```
 
 <a name="engine-cancel"></a>

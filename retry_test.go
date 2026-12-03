@@ -43,6 +43,14 @@ func TestDurableStepRetry(t *testing.T) {
 	if state.WaitingFor != "calculate" || !state.DueAt.Equal(e.now().Add(time.Hour)) {
 		t.Fatalf("retry did not park step until its deadline: %+v", state)
 	}
+	details, err := e.InspectRun(ctx, "report")
+	check(t, err, nil)
+	if details.Run != state || !reflect.DeepEqual(details.Checkpoints, []CheckpointSummary{
+		{Name: "calculate", Kind: CheckpointResult, Status: CheckpointRetrying, FailedAttempts: 1, MaxAttempts: 2, NextAttempt: state.DueAt},
+		{Name: "request", Kind: CheckpointAction, Status: CheckpointCompleted},
+	}) {
+		t.Fatalf("retry details = %+v", details)
+	}
 	check(t, e.Advance(ctx, "report"), nil)
 	if attempts != 1 {
 		t.Fatalf("early delivery spent an attempt: %d", attempts)
@@ -53,9 +61,19 @@ func TestDurableStepRetry(t *testing.T) {
 	if state := assertStatus(t, e, "report", Failed); state.Failure != "step attempts exhausted" {
 		t.Fatalf("retry failure = %q", state.Failure)
 	}
+	details, err = e.InspectRun(ctx, "report")
+	check(t, err, nil)
+	if want := (CheckpointSummary{Name: "calculate", Kind: CheckpointResult, Status: CheckpointExhausted, FailedAttempts: 2, MaxAttempts: 2}); details.Checkpoints[0] != want {
+		t.Fatalf("exhausted checkpoint = %+v, want %+v", details.Checkpoints[0], want)
+	}
 	check(t, e.Retry(ctx, "report"), nil)
 	check(t, e.Advance(ctx, "report"), nil)
 	assertStatus(t, e, "report", Completed)
+	details, err = e.InspectRun(ctx, "report")
+	check(t, err, nil)
+	if want := (CheckpointSummary{Name: "calculate", Kind: CheckpointResult, Status: CheckpointCompleted}); details.Checkpoints[0] != want {
+		t.Fatalf("completed checkpoint = %+v, want %+v", details.Checkpoints[0], want)
+	}
 	if attempts != 3 || requests != 1 || !reflect.DeepEqual(report, []int{42}) {
 		t.Fatalf("attempts=%d requests=%d report=%v", attempts, requests, report)
 	}

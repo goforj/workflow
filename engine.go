@@ -204,10 +204,15 @@ func (e *Engine) Inspect(ctx context.Context, id string) (Snapshot, error) {
 	if err != nil {
 		return Snapshot{}, err
 	}
+	return snapshot(record, state), nil
+}
+
+// snapshot keeps status and checkpoint inspection consistent for the same stored revision.
+func snapshot(record Record, state runState) Snapshot {
 	return Snapshot{
 		ID: record.ID, Definition: state.Definition, Status: state.Status, DueAt: record.DueAt,
 		WaitingFor: state.Wait.Name, Failure: state.Failure,
-	}, nil
+	}
 }
 
 // Due lists runs a worker can advance now, including expired worker claims.

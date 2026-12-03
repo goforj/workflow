@@ -16,10 +16,17 @@ type Invoice struct {
 	AmountCents int
 }
 
-// exportInvoice retries a temporary provider error while preserving the run ID.
+// exportInvoice checkpoints the request before retrying the ledger export.
 func exportInvoice(send func(context.Context, Invoice) error) func(*workflow.Run, Invoice) error {
 	// begin retry-step
 	return func(run *workflow.Run, invoice Invoice) error {
+		if err := run.Do("record export request", func(context.Context) error {
+			_, err := fmt.Printf("Recorded export request for %s\n", invoice.Number)
+			// Recorded export request for INV-1042
+			return err
+		}); err != nil {
+			return err
+		}
 		return run.Do("export invoice", func(ctx context.Context) error {
 			return send(ctx, invoice)
 		}, workflow.WithRetry(3, time.Minute))
@@ -27,14 +34,14 @@ func exportInvoice(send func(context.Context, Invoice) error) func(*workflow.Run
 	// end retry-step
 }
 
-// main exports one invoice and cancels another before the worker starts it.
+// main recovers a failed invoice export and cancels another before it starts.
 func main() {
 	if err := example(context.Background()); err != nil {
 		log.Fatal(err)
 	}
 }
 
-// example uses a controlled clock so it can exercise a minute of backoff immediately.
+// example advances the clock through retry delays and repairs a simulated ledger outage.
 func example(ctx context.Context) error {
 	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
 	engine, err := workflow.New(workflow.NewMemoryStore(), workflow.Config{
@@ -43,10 +50,9 @@ func example(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	calls := 0
+	ledgerAvailable := false
 	handle := exportInvoice(func(_ context.Context, invoice Invoice) error {
-		calls++
-		if calls == 1 {
+		if !ledgerAvailable {
 			return errors.New("accounting service unavailable")
 		}
 		_, err := fmt.Printf("Exported %s (%d cents)\n", invoice.Number, invoice.AmountCents)
@@ -69,10 +75,35 @@ func example(ctx context.Context) error {
 	}
 	fmt.Printf("%s is %s for %s\n", waiting.ID, waiting.Status, waiting.WaitingFor)
 	// INV-1042 is waiting for export invoice
-	now = now.Add(time.Minute)
-	if err := engine.Advance(ctx, invoice.Number); err != nil {
+	for range 2 {
+		now = now.Add(time.Minute)
+		if err := engine.Advance(ctx, invoice.Number); err != nil {
+			return err
+		}
+	}
+
+	// begin inspect-retry
+	failed, err := engine.InspectRun(ctx, invoice.Number)
+	if err != nil {
 		return err
 	}
+	if failed.Run.Status != workflow.Failed {
+		return fmt.Errorf("expected failed export, got %s", failed.Run.Status)
+	}
+	for _, checkpoint := range failed.Checkpoints {
+		if checkpoint.Status == workflow.CheckpointExhausted {
+			fmt.Printf("%s exhausted %d attempts\n", checkpoint.Name, checkpoint.FailedAttempts)
+			// export invoice exhausted 3 attempts
+		}
+	}
+	ledgerAvailable = true
+	if err := engine.Retry(ctx, failed.Run.ID); err != nil {
+		return err
+	}
+	if err := engine.Advance(ctx, failed.Run.ID); err != nil {
+		return err
+	}
+	// end inspect-retry
 
 	canceled := Invoice{Number: "INV-1043", AmountCents: 1030}
 	if err := engine.Start(ctx, canceled.Number, "invoice.export.v1", canceled); err != nil {
@@ -93,6 +124,8 @@ func example(ctx context.Context) error {
 }
 
 // Output:
+// Recorded export request for INV-1042
 // INV-1042 is waiting for export invoice
+// export invoice exhausted 3 attempts
 // Exported INV-1042 (8290 cents)
 // INV-1043 is canceled
