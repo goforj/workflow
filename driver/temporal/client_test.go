@@ -48,12 +48,12 @@ func (s sdkStub) GetWorkflowHistory(ctx context.Context, id, runID string, poll 
 	return s.history(ctx, id, runID, poll, filter)
 }
 
-// SignalWorkflow exposes the current-run routing sent to the SDK.
+// SignalWorkflow exposes the signal routing sent to the SDK.
 func (s sdkStub) SignalWorkflow(ctx context.Context, id, runID, name string, input any) error {
 	return s.signal(ctx, id, runID, name, input)
 }
 
-// CancelWorkflow exposes the current-run cancellation request.
+// CancelWorkflow exposes the cancellation request sent to the SDK.
 func (s sdkStub) CancelWorkflow(ctx context.Context, id, runID string) error {
 	return s.cancel(ctx, id, runID)
 }
@@ -173,6 +173,38 @@ func TestClientValidation(t *testing.T) {
 	canceled, cancel := context.WithCancel(ctx)
 	cancel()
 	requireError(t, c.Start(canceled, "expense", "approval.v1", nil), context.Canceled)
+}
+
+// TestExactExecutionControl verifies that operator mutations always include the requested run ID.
+func TestExactExecutionControl(t *testing.T) {
+	ctx := t.Context()
+	ref := ExecutionRef{WorkflowID: "expense-42", RunID: "review-run"}
+	verify := func(gotCtx context.Context, id, runID string) {
+		t.Helper()
+		if gotCtx != ctx || id != ref.WorkflowID || runID != ref.RunID {
+			t.Fatalf("operation targeted %q/%q", id, runID)
+		}
+	}
+	c := bindClient(t, sdkStub{
+		signal: func(gotCtx context.Context, id, runID, name string, input any) error {
+			verify(gotCtx, id, runID)
+			if name != "approval" || input != true {
+				t.Fatalf("signal = %q, %v", name, input)
+			}
+			return serviceerror.NewNotFound("execution closed")
+		},
+		cancel: func(gotCtx context.Context, id, runID string) error {
+			verify(gotCtx, id, runID)
+			return nil
+		},
+	})
+	requireError(t, c.SignalExecution(ctx, ref, "approval", true), workflow.ErrNotFound)
+	requireError(t, c.CancelExecution(ctx, ref), nil)
+	requireError(t, c.SignalExecution(ctx, ref, "", true), workflow.ErrInvalid)
+	for _, invalid := range []ExecutionRef{{WorkflowID: ref.WorkflowID}, {RunID: ref.RunID}} {
+		requireError(t, c.SignalExecution(ctx, invalid, "approval", true), workflow.ErrInvalid)
+		requireError(t, c.CancelExecution(ctx, invalid), workflow.ErrInvalid)
+	}
 }
 
 // TestInspectPreservesNativeStates validates run identity and status mapping.

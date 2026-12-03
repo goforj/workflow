@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -142,19 +143,31 @@ func TestSQLiteFailurePaths(t *testing.T) {
 	}
 }
 
-// TestSQLiteRecoversProcessExit proves a later process reuses committed step
-// results and finds a run whose previous worker exited before it could park.
+// TestSQLiteRecoversProcessExit tests recovery on both sides of the checkpoint write.
 func TestSQLiteRecoversProcessExit(t *testing.T) {
+	for _, tc := range []struct {
+		point    string
+		attempts int
+	}{{"before checkpoint", 2}, {"after checkpoint", 1}} {
+		t.Run(tc.point, func(t *testing.T) {
+			recoverProcessExit(t, tc.point, tc.attempts)
+		})
+	}
+}
+
+// recoverProcessExit checks that replacement workers preserve the external operation key.
+func recoverProcessExit(t *testing.T, crashAt string, attempts int) {
+	t.Helper()
 	ctx := t.Context()
 	dir := t.TempDir()
 	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestSQLiteCrashWorker$")
-	cmd.Env = append(os.Environ(), "WORKFLOW_CRASH_TEST_DIR="+dir)
+	cmd.Env = append(os.Environ(), "WORKFLOW_CRASH_TEST_DIR="+dir, "WORKFLOW_CRASH_TEST_POINT="+crashAt)
 	out, err := cmd.CombinedOutput()
 	var exit *exec.ExitError
 	if !errors.As(err, &exit) || exit.ExitCode() != crashCode {
 		t.Fatalf("worker exit = %v, output: %s", err, out)
 	}
-	e, store := crashEngine(t, dir, time.Minute, false)
+	e, store := crashEngine(t, dir, time.Minute, "")
 	defer store.Close()
 	ids, err := e.Due(ctx, 10)
 	require(t, err, nil)
@@ -176,8 +189,14 @@ func TestSQLiteRecoversProcessExit(t *testing.T) {
 	}
 	content, err := os.ReadFile(filepath.Join(dir, "requests.log"))
 	require(t, err, nil)
-	if string(content) != "request\n" {
-		t.Fatalf("committed request repeated: %q", content)
+	keys := strings.Fields(string(content))
+	if len(keys) != attempts {
+		t.Fatalf("expected %d requests, got %q", attempts, content)
+	}
+	for _, key := range keys[1:] {
+		if key != keys[0] {
+			t.Fatalf("run recovery changed the request's idempotency key: %v", keys)
+		}
 	}
 }
 
@@ -187,7 +206,7 @@ func TestSQLiteCrashWorker(t *testing.T) {
 	if dir == "" {
 		return
 	}
-	e, store := crashEngine(t, dir, 0, true)
+	e, store := crashEngine(t, dir, 0, os.Getenv("WORKFLOW_CRASH_TEST_POINT"))
 	defer store.Close()
 	require(t, e.Start(t.Context(), "approval", "approval.v1", nil), nil)
 	require(t, e.Advance(t.Context(), "approval"), nil)
@@ -195,7 +214,7 @@ func TestSQLiteCrashWorker(t *testing.T) {
 }
 
 // crashEngine registers the same workflow in the original process and its replacement.
-func crashEngine(t *testing.T, dir string, offset time.Duration, crash bool) (*workflow.Engine, *Store) {
+func crashEngine(t *testing.T, dir string, offset time.Duration, crashAt string) (*workflow.Engine, *Store) {
 	t.Helper()
 	ctx := t.Context()
 	store, err := Open(ctx, filepath.Join(dir, "workflow.db"))
@@ -204,17 +223,24 @@ func crashEngine(t *testing.T, dir string, offset time.Duration, crash bool) (*w
 	e, err := workflow.New(store, workflow.Config{Clock: func() time.Time { return now }})
 	require(t, err, nil)
 	require(t, workflow.Register(e, "approval.v1", func(r *workflow.Run, _ any) error {
-		if err := r.Do("request", func(context.Context) error {
+		if err := r.Do("request", func(ctx context.Context) error {
+			step, _ := workflow.CurrentStep(ctx)
 			file, err := os.OpenFile(filepath.Join(dir, "requests.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 			if err != nil {
 				return err
 			}
-			_, err = file.WriteString("request\n")
-			return errors.Join(err, file.Close())
+			_, err = file.WriteString(step.Key + "\n")
+			if err := errors.Join(err, file.Close()); err != nil {
+				return err
+			}
+			if crashAt == "before checkpoint" {
+				os.Exit(crashCode)
+			}
+			return nil
 		}); err != nil {
 			return err
 		}
-		if crash {
+		if crashAt == "after checkpoint" {
 			os.Exit(crashCode)
 		}
 		_, _, err := workflow.Wait[bool](r, "decision", time.Hour)

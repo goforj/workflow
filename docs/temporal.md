@@ -12,7 +12,11 @@ The [approval example](../examples/temporal/approval/main.go) connects a native 
 - **Cancel.** The driver requests cooperative cancellation. The workflow can perform cleanup before its final status becomes visible.
 - **Result.** Read the native result into a pointer, or pass nil to wait for completion. Workflow failures and cancellation preserve the SDK error so callers can inspect their native details.
 
+When acting on an execution returned by `ListExecutions`, pass its `Ref` to `SignalExecution` or `CancelExecution`. Both require the workflow ID and native run ID and target that execution even when a newer execution shares the same workflow ID.
+
 Durability belongs to the Temporal execution and its event history. Keep external I/O in registered activities and use Temporal's workflow APIs for timing and messaging. Keep activity side effects safe to repeat when retries are enabled.
+
+Use the same SDK client directly for queries, updates, start options such as execution timeouts and search attributes, schedules, or native administration. In the workflow definition, use the SDK for child workflows, worker versioning, and Continue-As-New. [Temporal Go SDK client API](https://github.com/temporalio/sdk-go/blob/v1.45.0/client/client.go) · [Temporal Go workflow guide](https://docs.temporal.io/develop/go/workflows)
 
 ## Inspect failed executions
 

@@ -18,7 +18,7 @@ func RegisterResult[T, R any](engine *Engine, name string, handle func(*Run, T) 
 	}
 	return register(engine, name, func(run *Run, input T) (json.RawMessage, error) {
 		value, err := handle(run, input)
-		if err != nil || !run.park.Deadline.IsZero() {
+		if err != nil || run.park.Name != "" {
 			return nil, err
 		}
 		result, err := encodeValue(value)
@@ -31,7 +31,8 @@ func RegisterResult[T, R any](engine *Engine, name string, handle func(*Run, T) 
 
 // Result decodes a completed run's result into a non-nil pointer. Use Inspect
 // for the current status. Result returns ErrClosed for unfinished, failed, or
-// canceled runs, and ErrNoResult for completed runs without a recorded result.
+// canceled runs, ErrNoResult for completed runs without a result, and ErrPurged
+// if an operator removed the run's data.
 func (e *Engine) Result(ctx context.Context, id string, destination any) error {
 	pointer := reflect.ValueOf(destination)
 	if pointer.Kind() != reflect.Pointer || pointer.IsNil() {
@@ -40,6 +41,9 @@ func (e *Engine) Result(ctx context.Context, id string, destination any) error {
 	_, state, err := e.load(ctx, id)
 	if err != nil {
 		return err
+	}
+	if state.Purged {
+		return ErrPurged
 	}
 	if state.Status != Completed {
 		return ErrClosed

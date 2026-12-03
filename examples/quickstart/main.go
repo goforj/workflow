@@ -6,7 +6,6 @@ import (
 	"context"
 	"fmt"
 	"log"
-	"time"
 
 	"github.com/goforj/workflow"
 )
@@ -16,6 +15,13 @@ type Expense struct {
 	ID       string
 	Reviewer string
 }
+
+// Decision is the approval endpoint's reply.
+type Decision struct {
+	Approved bool
+}
+
+const approval = workflow.Signal[Decision]("approval")
 
 // main starts an expense approval, delivers the signal, and advances the run again.
 func main() {
@@ -38,14 +44,13 @@ func main() {
 			return err
 		}
 
-		// Return the error from Wait so the engine can suspend the run while
-		// approval is pending. If the deadline expires, received is false.
-		_, received, err := workflow.Wait[struct{}](run, "approval", 24*time.Hour)
+		// Return the error from Await so the engine can park the run and free the worker.
+		decision, err := approval.Await(run)
 		if err != nil {
 			return err
 		}
-		if !received {
-			return fmt.Errorf("approval timed out for %s", expense.ID)
+		if !decision.Approved {
+			return fmt.Errorf("approval declined for %s", expense.ID)
 		}
 		return nil
 	}); err != nil {
@@ -69,14 +74,13 @@ func main() {
 	fmt.Printf("%s is %s for %s\n", expense.ID, state.Status, state.WaitingFor)
 	// EXP-42 is waiting for approval
 
-	// The matching signal makes the run due. The name conveys approval, so an
-	// empty payload is enough.
-	if err := engine.Signal(ctx, expense.ID, "approval", struct{}{}); err != nil {
+	// The approval endpoint sends the same typed signal the workflow is waiting for.
+	if err := approval.Send(ctx, engine, expense.ID, Decision{Approved: true}); err != nil {
 		log.Fatal(err)
 	}
 
 	// Advance calls the function from the top. Do skips the completed
-	// notification, and Wait reads the stored signal.
+	// notification, and Await reads the stored signal.
 	if err := engine.Advance(ctx, expense.ID); err != nil {
 		log.Fatal(err)
 	}

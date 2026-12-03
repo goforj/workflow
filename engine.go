@@ -12,11 +12,12 @@ import (
 )
 
 const (
-	stateVersion      = 1
-	retryStateVersion = 2
-	maxNameBytes      = 128
-	maxValueSize      = 16 << 10
-	maxEntries        = 128
+	stateVersion         = 1
+	retryStateVersion    = 2
+	extendedStateVersion = 3
+	maxNameBytes         = 128
+	maxValueSize         = 16 << 10
+	maxEntries           = 128
 )
 
 var (
@@ -101,6 +102,7 @@ type runState struct {
 	Wait       suspension              `json:"wait"`
 	Failure    string                  `json:"failure,omitempty"`
 	Result     json.RawMessage         `json:"result,omitempty"`
+	Purged     bool                    `json:"purged,omitempty"`
 	History    map[string]historyEntry `json:"history,omitempty"`
 	Signals    map[string]signal       `json:"signals,omitempty"`
 }
@@ -171,6 +173,7 @@ func register[T any](engine *Engine, name string, handle func(*Run, T) (json.Raw
 
 // Start persists a run that a worker can advance. Repeating the same ID,
 // definition, and JSON input is safe even after an ambiguous storage error.
+// After a run is purged its ID remains reserved and Start returns ErrPurged.
 func (e *Engine) Start(ctx context.Context, id, name string, input any) error {
 	if !validName(id) {
 		return ErrInvalid
@@ -191,6 +194,9 @@ func (e *Engine) Start(ctx context.Context, id, name string, input any) error {
 	_, existing, err := e.load(ctx, id)
 	if err != nil {
 		return err
+	}
+	if existing.Purged {
+		return ErrPurged
 	}
 	if existing.Definition != name || !bytes.Equal(existing.Input, value) {
 		return ErrConflict
@@ -252,7 +258,8 @@ func (e *Engine) Signal(ctx context.Context, id, name string, input any) error {
 		}
 		now := e.now().UTC()
 		state.Signals[name] = signal{At: now, Value: value}
-		if state.Status == Waiting && state.Wait.Signal && state.Wait.Name == name && now.Before(record.DueAt) {
+		if state.Status == Waiting && state.Wait.Signal && state.Wait.Name == name &&
+			(record.DueAt.IsZero() || now.Before(record.DueAt)) {
 			record.DueAt = now
 		}
 		return true, nil
@@ -269,7 +276,7 @@ func (e *Engine) Cancel(ctx context.Context, id string) error {
 		case Completed, Failed:
 			return false, ErrClosed
 		}
-		state.Version = retryStateVersion
+		state.Version = max(state.Version, retryStateVersion)
 		state.Status = Canceled
 		state.Claim = 0
 		state.Wait = suspension{}
@@ -281,6 +288,9 @@ func (e *Engine) Cancel(ctx context.Context, id string) error {
 // Retry makes a failed run eligible for another attempt with the same checkpoints.
 func (e *Engine) Retry(ctx context.Context, id string) error {
 	return e.change(ctx, id, func(record *Record, state *runState) (bool, error) {
+		if state.Purged {
+			return false, ErrPurged
+		}
 		if state.Status != Failed {
 			return false, ErrClosed
 		}
@@ -338,7 +348,7 @@ func (e *Engine) Advance(ctx context.Context, id string) error {
 		case failure != "":
 			state.Status = Failed
 			state.Failure = failure
-		case !run.park.Deadline.IsZero():
+		case run.park.Name != "":
 			state.Status = Waiting
 			state.Wait = run.park
 			record.DueAt = run.park.Deadline
@@ -366,6 +376,8 @@ func invoke(handle definition, run *Run, input json.RawMessage) (result json.Raw
 		return result, ""
 	case errors.Is(err, errSuspended):
 		return nil, ""
+	case errors.Is(err, ErrPermanent):
+		return nil, "step failed permanently"
 	case errors.Is(err, ErrAttemptsExhausted):
 		return nil, "step attempts exhausted"
 	case errors.Is(err, errResultEncoding):
@@ -388,11 +400,17 @@ func (e *Engine) load(ctx context.Context, id string) (Record, runState, error) 
 	if err != nil {
 		return Record{}, runState{}, err
 	}
+	state, err := decodeState(record)
+	return record, state, err
+}
+
+// decodeState checks the persisted format before interpreting the engine's fields.
+func decodeState(record Record) (runState, error) {
 	var state runState
-	if err := json.Unmarshal(record.State, &state); err != nil || state.Version < stateVersion || state.Version > retryStateVersion {
-		return Record{}, runState{}, ErrState
+	if err := json.Unmarshal(record.State, &state); err != nil || state.Version < stateVersion || state.Version > extendedStateVersion {
+		return runState{}, ErrState
 	}
-	return record, state, nil
+	return state, nil
 }
 
 // persist creates revision one or commits against the revision the caller read.

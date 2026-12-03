@@ -33,6 +33,7 @@ type Store struct {
 }
 
 var _ workflow.Store = (*Store)(nil)
+var _ workflow.RunScanner = (*Store)(nil)
 
 var createMu sync.Mutex
 
@@ -166,6 +167,35 @@ func (s *Store) Due(ctx context.Context, through time.Time, limit int) ([]string
 		ids = append(ids, id)
 	}
 	return ids, rows.Err()
+}
+
+// Scan streams a page in primary-key order without loading all run payloads
+// into memory. The visitor must avoid calling back into this store.
+func (s *Store) Scan(ctx context.Context, afterID string, limit int, visit func(workflow.Record) error) error {
+	if limit < 1 {
+		return workflow.ErrInvalid
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, revision, due_ns, state FROM workflow_runs WHERE id > ?
+		ORDER BY id LIMIT ?`, afterID, limit)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var record workflow.Record
+		var due sql.NullInt64
+		if err := rows.Scan(&record.ID, &record.Revision, &due, &record.State); err != nil {
+			return err
+		}
+		if due.Valid {
+			record.DueAt = time.Unix(0, due.Int64).UTC()
+		}
+		if err := visit(record); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
 }
 
 // deadline maps unscheduled runs to SQL NULL and rejects timestamps that would wrap.

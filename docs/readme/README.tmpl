@@ -23,7 +23,7 @@ go -C examples run ./quickstart
 ```
 
 ```go
-{{ snippet "quickstart" "NewMemoryStore" "Register" "Start" "Do" "Wait" "Signal" "Advance" }}
+{{ snippet "quickstart" "NewMemoryStore" "Register" "Start" "Do" "Await" "Send" "Advance" }}
 ```
 
 For an example that reopens a database before delivering the decision, run `go -C examples run ./approval`. [SQLite approval program](examples/approval/main.go)
@@ -58,9 +58,10 @@ See [Temporal runtime behavior](docs/temporal.md) for run IDs, signals, cancella
 | **Define** | [Run.Do](#run-do) · [Wait](#wait) |
 | **Start** | [Register](#register) · [RegisterResult](#register-result) · [Engine.Start](#engine-start) |
 | **Advance** | [Engine.Advance](#engine-advance) · [Engine.Inspect](#engine-inspect) |
-| **Resume** | [Engine.Signal](#engine-signal) · [Engine.Due](#engine-due) |
+| **Resume** | [Signal.Send](#signal-send) · [Signal.Await](#signal-await) · [Engine.Signal](#engine-signal) · [Engine.Due](#engine-due) |
 | **Read output** | [Engine.Result](#engine-result) |
-| **Operate** | [WithRetry](#with-retry) · [Engine.InspectRun](#engine-inspect-run) · [Engine.Retry](#engine-retry) · [Engine.Cancel](#engine-cancel) |
+| **Step policy** | [WithRetry](#with-retry) · [WithTimeout](#with-timeout) · [Permanent](#permanent) · [CurrentStep](#current-step) |
+| **Operate** | [Engine.ListRuns](#engine-list-runs) · [Engine.InspectRun](#engine-inspect-run) · [Engine.Retry](#engine-retry) · [Engine.Cancel](#engine-cancel) · [Engine.Purge](#engine-purge) |
 | **Temporal operations** | [ListExecutions](#list-executions) · [InspectExecution](#inspect-execution) · [ResetFailedExecution](#reset-failed-execution) |
 
 ### Define
@@ -101,6 +102,12 @@ Advance the run until it completes or parks. Inspect the stored state to see wha
 
 ### Resume
 
+<a name="signal-send"></a><a name="signal-await"></a>
+
+#### Signal.Send · Signal.Await
+
+The quick start declares `approval` as a `Signal[Decision]`. The approval endpoint calls `approval.Send(ctx, engine, id, decision)` and the workflow calls `approval.Await(run)`, so both use the same payload type. Use `approval.Wait(run, timeout)` when a deadline should decide the outcome.
+
 <a name="engine-signal"></a><a name="engine-due"></a>
 
 #### Engine.Signal · Engine.Due
@@ -127,14 +134,24 @@ Read the saved result after the run completes. An embedded worker commits the re
 
 Run the [worker operations example](examples/operations/main.go) with `go run ./operations` from `examples`.
 
-<a name="with-retry"></a>
+<a name="with-retry"></a><a name="with-timeout"></a><a name="permanent"></a><a name="current-step"></a>
 
-#### WithRetry
+#### WithRetry · WithTimeout · Permanent · CurrentStep
 
-Give an external call an attempt budget and a backoff. The run parks between attempts and keeps checkpoints for earlier steps.
+Give an external call an attempt budget, a per-attempt deadline, and a stable idempotency key. Wrap validation failures with `Permanent` to end automatic retries. While the run waits to retry, it retains checkpoints from earlier steps.
 
 ```go
-{{ snippet "retry-step" "WithRetry" }}
+{{ snippet "retry-step" "WithRetry" "WithTimeout" "Permanent" "CurrentStep" }}
+```
+
+<a name="engine-list-runs"></a>
+
+#### Engine.ListRuns
+
+Find failed exports by definition and status. Use `NextAfterID` for subsequent pages, including after a page with no matches.
+
+```go
+{{ snippet "list-runs" "ListRuns" }}
 ```
 
 <a name="engine-inspect-run"></a><a name="engine-retry"></a>
@@ -155,6 +172,16 @@ Cancel an unfinished run by ID. A worker can no longer commit progress after can
 
 ```go
 {{ snippet "cancel-run" "Cancel" }}
+```
+
+<a name="engine-purge"></a>
+
+#### Engine.Purge
+
+Purge payloads and checkpoints after a run finishes. Its ID stays reserved and its final status remains visible.
+
+```go
+{{ snippet "purge-run" "Purge" }}
 ```
 
 ### Temporal operations
@@ -185,7 +212,7 @@ Run `go -C examples/temporal run ./approval -recover` to retry a ledger export w
 
 ## Test a workflow
 
-Create a harness with `workflowtest.New(t)` and register your definitions on `h.Engine()`. The harness advances the embedded engine in memory. Use `h.Travel` to move its clock for timers, deadlines, and retries. [Approval and timeout test](workflowtest/harness_test.go)
+Create a harness with `workflowtest.New(t)` and register your definitions on `h.Engine()`. The harness advances the embedded engine in memory. Use `h.Travel` to advance its clock for parked timers, signal deadlines, and retry backoff. [Approval and timeout test](workflowtest/harness_test.go)
 
 ```go
 {{ snippet "workflow-test" "Start" "RequireStatus" "Signal" "Advance" "Result" }}
@@ -202,4 +229,4 @@ make generate
 make check-generated
 ```
 
-The runnable programs own the README snippets and expected output. See the [runtime contract](docs/runtime.md) for checkpoint and recovery behavior, and [development and releases](docs/development.md) for repository checks.
+The runnable programs own the README snippets and expected output. [Runtime contract](docs/runtime.md) · [Choose a runtime](docs/comparison.md) · [Development and releases](docs/development.md)

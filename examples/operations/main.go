@@ -17,7 +17,7 @@ type Invoice struct {
 }
 
 // exportInvoice checkpoints the request before retrying the ledger export.
-func exportInvoice(send func(context.Context, Invoice) error) func(*workflow.Run, Invoice) error {
+func exportInvoice(send func(context.Context, Invoice, string) error) func(*workflow.Run, Invoice) error {
 	// begin retry-step
 	return func(run *workflow.Run, invoice Invoice) error {
 		if err := run.Do("record export request", func(context.Context) error {
@@ -28,8 +28,12 @@ func exportInvoice(send func(context.Context, Invoice) error) func(*workflow.Run
 			return err
 		}
 		return run.Do("export invoice", func(ctx context.Context) error {
-			return send(ctx, invoice)
-		}, workflow.WithRetry(3, time.Minute))
+			if invoice.AmountCents <= 0 {
+				return workflow.Permanent(errors.New("invoice total must be positive"))
+			}
+			step, _ := workflow.CurrentStep(ctx)
+			return send(ctx, invoice, step.Key)
+		}, workflow.WithRetry(3, time.Minute), workflow.WithTimeout(10*time.Second))
 	}
 	// end retry-step
 }
@@ -51,7 +55,10 @@ func example(ctx context.Context) error {
 		return err
 	}
 	ledgerAvailable := false
-	handle := exportInvoice(func(_ context.Context, invoice Invoice) error {
+	handle := exportInvoice(func(_ context.Context, invoice Invoice, idempotencyKey string) error {
+		if idempotencyKey == "" {
+			return errors.New("missing ledger idempotency key")
+		}
 		if !ledgerAvailable {
 			return errors.New("accounting service unavailable")
 		}
@@ -82,8 +89,18 @@ func example(ctx context.Context) error {
 		}
 	}
 
+	// begin list-runs
+	page, err := engine.ListRuns(ctx, workflow.ListOptions{Definition: "invoice.export.v1", Status: workflow.Failed})
+	if err != nil {
+		return err
+	}
+	if len(page.Runs) != 1 {
+		return fmt.Errorf("expected one failed export, got %d", len(page.Runs))
+	}
+	// end list-runs
+
 	// begin inspect-retry
-	failed, err := engine.InspectRun(ctx, invoice.Number)
+	failed, err := engine.InspectRun(ctx, page.Runs[0].ID)
 	if err != nil {
 		return err
 	}
@@ -104,6 +121,13 @@ func example(ctx context.Context) error {
 		return err
 	}
 	// end inspect-retry
+	// begin purge-run
+	if err := engine.Purge(ctx, failed.Run.ID); err != nil {
+		return err
+	}
+	fmt.Printf("Purged workflow data for %s\n", failed.Run.ID)
+	// Purged workflow data for INV-1042
+	// end purge-run
 
 	canceled := Invoice{Number: "INV-1043", AmountCents: 1030}
 	if err := engine.Start(ctx, canceled.Number, "invoice.export.v1", canceled); err != nil {
@@ -128,4 +152,5 @@ func example(ctx context.Context) error {
 // INV-1042 is waiting for export invoice
 // export invoice exhausted 3 attempts
 // Exported INV-1042 (8290 cents)
+// Purged workflow data for INV-1042
 // INV-1043 is canceled

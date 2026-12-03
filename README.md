@@ -31,7 +31,6 @@ import (
 	"context"
 	"fmt"
 	"log"
-	"time"
 
 	"github.com/goforj/workflow"
 )
@@ -41,6 +40,13 @@ type Expense struct {
 	ID       string
 	Reviewer string
 }
+
+// Decision is the approval endpoint's reply.
+type Decision struct {
+	Approved bool
+}
+
+const approval = workflow.Signal[Decision]("approval")
 
 // main starts an expense approval, delivers the signal, and advances the run again.
 func main() {
@@ -63,14 +69,13 @@ func main() {
 			return err
 		}
 
-		// Return the error from Wait so the engine can suspend the run while
-		// approval is pending. If the deadline expires, received is false.
-		_, received, err := workflow.Wait[struct{}](run, "approval", 24*time.Hour)
+		// Return the error from Await so the engine can park the run and free the worker.
+		decision, err := approval.Await(run)
 		if err != nil {
 			return err
 		}
-		if !received {
-			return fmt.Errorf("approval timed out for %s", expense.ID)
+		if !decision.Approved {
+			return fmt.Errorf("approval declined for %s", expense.ID)
 		}
 		return nil
 	}); err != nil {
@@ -94,14 +99,13 @@ func main() {
 	fmt.Printf("%s is %s for %s\n", expense.ID, state.Status, state.WaitingFor)
 	// EXP-42 is waiting for approval
 
-	// The matching signal makes the run due. The name conveys approval, so an
-	// empty payload is enough.
-	if err := engine.Signal(ctx, expense.ID, "approval", struct{}{}); err != nil {
+	// The approval endpoint sends the same typed signal the workflow is waiting for.
+	if err := approval.Send(ctx, engine, expense.ID, Decision{Approved: true}); err != nil {
 		log.Fatal(err)
 	}
 
 	// Advance calls the function from the top. Do skips the completed
-	// notification, and Wait reads the stored signal.
+	// notification, and Await reads the stored signal.
 	if err := engine.Advance(ctx, expense.ID); err != nil {
 		log.Fatal(err)
 	}
@@ -168,9 +172,10 @@ See [Temporal runtime behavior](docs/temporal.md) for run IDs, signals, cancella
 | **Define** | [Run.Do](#run-do) · [Wait](#wait) |
 | **Start** | [Register](#register) · [RegisterResult](#register-result) · [Engine.Start](#engine-start) |
 | **Advance** | [Engine.Advance](#engine-advance) · [Engine.Inspect](#engine-inspect) |
-| **Resume** | [Engine.Signal](#engine-signal) · [Engine.Due](#engine-due) |
+| **Resume** | [Signal.Send](#signal-send) · [Signal.Await](#signal-await) · [Engine.Signal](#engine-signal) · [Engine.Due](#engine-due) |
 | **Read output** | [Engine.Result](#engine-result) |
-| **Operate** | [WithRetry](#with-retry) · [Engine.InspectRun](#engine-inspect-run) · [Engine.Retry](#engine-retry) · [Engine.Cancel](#engine-cancel) |
+| **Step policy** | [WithRetry](#with-retry) · [WithTimeout](#with-timeout) · [Permanent](#permanent) · [CurrentStep](#current-step) |
+| **Operate** | [Engine.ListRuns](#engine-list-runs) · [Engine.InspectRun](#engine-inspect-run) · [Engine.Retry](#engine-retry) · [Engine.Cancel](#engine-cancel) · [Engine.Purge](#engine-purge) |
 | **Temporal operations** | [ListExecutions](#list-executions) · [InspectExecution](#inspect-execution) · [ResetFailedExecution](#reset-failed-execution) |
 
 ### Define
@@ -258,6 +263,12 @@ fmt.Printf("EXP-42 is %s for %s\n", state.Status, state.WaitingFor)
 
 ### Resume
 
+<a name="signal-send"></a><a name="signal-await"></a>
+
+#### Signal.Send · Signal.Await
+
+The quick start declares `approval` as a `Signal[Decision]`. The approval endpoint calls `approval.Send(ctx, engine, id, decision)` and the workflow calls `approval.Await(run)`, so both use the same payload type. Use `approval.Wait(run, timeout)` when a deadline should decide the outcome.
+
 <a name="engine-signal"></a><a name="engine-due"></a>
 
 #### Engine.Signal · Engine.Due
@@ -304,11 +315,11 @@ return err
 
 Run the [worker operations example](examples/operations/main.go) with `go run ./operations` from `examples`.
 
-<a name="with-retry"></a>
+<a name="with-retry"></a><a name="with-timeout"></a><a name="permanent"></a><a name="current-step"></a>
 
-#### WithRetry
+#### WithRetry · WithTimeout · Permanent · CurrentStep
 
-Give an external call an attempt budget and a backoff. The run parks between attempts and keeps checkpoints for earlier steps.
+Give an external call an attempt budget, a per-attempt deadline, and a stable idempotency key. Wrap validation failures with `Permanent` to end automatic retries. While the run waits to retry, it retains checkpoints from earlier steps.
 
 ```go
 return func(run *workflow.Run, invoice Invoice) error {
@@ -320,8 +331,28 @@ return func(run *workflow.Run, invoice Invoice) error {
 		return err
 	}
 	return run.Do("export invoice", func(ctx context.Context) error {
-		return send(ctx, invoice)
-	}, workflow.WithRetry(3, time.Minute))
+		if invoice.AmountCents <= 0 {
+			return workflow.Permanent(errors.New("invoice total must be positive"))
+		}
+		step, _ := workflow.CurrentStep(ctx)
+		return send(ctx, invoice, step.Key)
+	}, workflow.WithRetry(3, time.Minute), workflow.WithTimeout(10*time.Second))
+}
+```
+
+<a name="engine-list-runs"></a>
+
+#### Engine.ListRuns
+
+Find failed exports by definition and status. Use `NextAfterID` for subsequent pages, including after a page with no matches.
+
+```go
+page, err := engine.ListRuns(ctx, workflow.ListOptions{Definition: "invoice.export.v1", Status: workflow.Failed})
+if err != nil {
+	return err
+}
+if len(page.Runs) != 1 {
+	return fmt.Errorf("expected one failed export, got %d", len(page.Runs))
 }
 ```
 
@@ -332,7 +363,7 @@ return func(run *workflow.Run, invoice Invoice) error {
 Read the run status and saved checkpoints from the same revision. After repairing the dependency, retry the failed run under its existing ID. The worker reuses completed checkpoints and gives failed steps a fresh attempt budget.
 
 ```go
-failed, err := engine.InspectRun(ctx, invoice.Number)
+failed, err := engine.InspectRun(ctx, page.Runs[0].ID)
 if err != nil {
 	return err
 }
@@ -370,6 +401,20 @@ if err != nil {
 }
 fmt.Printf("%s is %s\n", stopped.ID, stopped.Status)
 // INV-1043 is canceled
+```
+
+<a name="engine-purge"></a>
+
+#### Engine.Purge
+
+Purge payloads and checkpoints after a run finishes. Its ID stays reserved and its final status remains visible.
+
+```go
+if err := engine.Purge(ctx, failed.Run.ID); err != nil {
+	return err
+}
+fmt.Printf("Purged workflow data for %s\n", failed.Run.ID)
+// Purged workflow data for INV-1042
 ```
 
 ### Temporal operations
@@ -434,7 +479,7 @@ Run `go -C examples/temporal run ./approval -recover` to retry a ledger export w
 
 ## Test a workflow
 
-Create a harness with `workflowtest.New(t)` and register your definitions on `h.Engine()`. The harness advances the embedded engine in memory. Use `h.Travel` to move its clock for timers, deadlines, and retries. [Approval and timeout test](workflowtest/harness_test.go)
+Create a harness with `workflowtest.New(t)` and register your definitions on `h.Engine()`. The harness advances the embedded engine in memory. Use `h.Travel` to advance its clock for parked timers, signal deadlines, and retry backoff. [Approval and timeout test](workflowtest/harness_test.go)
 
 ```go
 approved := h.Start("expense-42", "approval", "EXP-42")
@@ -461,4 +506,4 @@ make generate
 make check-generated
 ```
 
-The runnable programs own the README snippets and expected output. See the [runtime contract](docs/runtime.md) for checkpoint and recovery behavior, and [development and releases](docs/development.md) for repository checks.
+The runnable programs own the README snippets and expected output. [Runtime contract](docs/runtime.md) · [Choose a runtime](docs/comparison.md) · [Development and releases](docs/development.md)

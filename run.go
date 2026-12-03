@@ -21,8 +21,8 @@ type Run struct {
 // ID returns the durable run identifier across advances and retries.
 func (r *Run) ID() string { return r.id }
 
-// Do runs a side effect inside a named checkpoint. Use the run ID and step name
-// as the external idempotency key if the effect can outlive a failed checkpoint.
+// Do runs a side effect inside a named checkpoint. Use CurrentStep on the
+// callback's context to get an idempotency key for repeatable external effects.
 func (r *Run) Do(name string, work func(context.Context) error, options ...StepOption) error {
 	return r.step(name, "action", func(ctx context.Context) (json.RawMessage, error) {
 		return nil, work(ctx)
@@ -38,7 +38,8 @@ func Step[T any](r *Run, name string, work func(context.Context) (T, error), opt
 		if err != nil {
 			return nil, err
 		}
-		return encodeValue(result)
+		raw, err := encodeValue(result)
+		return raw, Permanent(err)
 	}, func(raw json.RawMessage) error {
 		if err := json.Unmarshal(raw, &value); err != nil {
 			return ErrState
@@ -51,6 +52,9 @@ func Step[T any](r *Run, name string, work func(context.Context) (T, error), opt
 // Sleep waits until a named timer expires. Return its error to the engine so the
 // worker can release the run while the timer is pending.
 func (r *Run) Sleep(name string, duration time.Duration) error {
+	if duration <= 0 {
+		return ErrInvalid
+	}
 	_, err := r.wait(name, duration, "timer")
 	return err
 }
@@ -58,6 +62,14 @@ func (r *Run) Sleep(name string, duration time.Duration) error {
 // Wait accepts a named signal or a timeout, whichever arrives first. Return
 // its error to the engine to park the run. A timeout returns received false.
 func Wait[T any](r *Run, name string, timeout time.Duration) (value T, received bool, err error) {
+	if timeout <= 0 {
+		return value, false, ErrInvalid
+	}
+	return waitForSignal[T](r, name, timeout)
+}
+
+// waitForSignal handles both bounded waits and waits with no deadline.
+func waitForSignal[T any](r *Run, name string, timeout time.Duration) (value T, received bool, err error) {
 	raw, err := r.wait(name, timeout, "signal")
 	if err != nil || raw == nil {
 		return value, false, err
@@ -80,7 +92,7 @@ func (r *Run) step(name, kind string, work func(context.Context) (json.RawMessag
 		if err != nil {
 			return err
 		}
-		raw, err := work(r.ctx)
+		raw, err := r.runStep(name, retry, work)
 		if err != nil {
 			return r.retryStep(name, kind, retry, err)
 		}
@@ -95,11 +107,19 @@ func (r *Run) step(name, kind string, work func(context.Context) (json.RawMessag
 	return nil
 }
 
-// wait records a deadline on first entry so a replay cannot extend the wait.
-func (r *Run) wait(name string, duration time.Duration, kind string) (json.RawMessage, error) {
-	if duration <= 0 {
-		return nil, ErrInvalid
+// runStep checks the context before accepting a result from code that returned late.
+func (r *Run) runStep(name string, retry stepRetry, work func(context.Context) (json.RawMessage, error)) (json.RawMessage, error) {
+	ctx, cancel := r.stepContext(name, retry)
+	defer cancel()
+	raw, err := work(ctx)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
 	}
+	return raw, err
+}
+
+// wait records the original deadline so a replay cannot extend the wait.
+func (r *Run) wait(name string, duration time.Duration, kind string) (json.RawMessage, error) {
 	state, err := r.operation(name, kind)
 	if err != nil {
 		return nil, err
@@ -114,11 +134,16 @@ func (r *Run) wait(name string, duration time.Duration, kind string) (json.RawMe
 		result = current.History[name]
 		now := r.engine.now().UTC()
 		if result.Kind == "" {
-			result = historyEntry{Kind: kind, Deadline: now.Add(duration)}
+			result.Kind = kind
+			if duration == 0 {
+				current.Version = extendedStateVersion
+			} else {
+				result.Deadline = now.Add(duration)
+			}
 		}
 		park = suspension{Name: name, Deadline: result.Deadline, Signal: kind == "signal"}
 		value, ready := signalValue(*current, park)
-		if ready || !result.Deadline.After(now) {
+		if ready || (!result.Deadline.IsZero() && !result.Deadline.After(now)) {
 			result.Resolved = true
 			if ready {
 				result.Value = value
@@ -146,7 +171,7 @@ func (r *Run) operation(name, kind string) (runState, error) {
 	if r.storeErr != nil {
 		return runState{}, r.storeErr
 	}
-	if !r.park.Deadline.IsZero() {
+	if r.park.Name != "" {
 		return runState{}, errSuspended
 	}
 	if !validName(name) {
@@ -182,7 +207,10 @@ func (r *Run) checkpoint(name string, entry historyEntry) error {
 		}
 		state.History[name] = entry
 		if entry.Retry != nil {
-			state.Version = retryStateVersion
+			state.Version = max(state.Version, retryStateVersion)
+			if entry.Retry.Permanent || entry.Retry.Timeout > 0 {
+				state.Version = extendedStateVersion
+			}
 		}
 	})
 	if err != nil {
@@ -213,5 +241,5 @@ func (r *Run) checkClaim(record Record, state runState) error {
 // signalValue honors the original deadline even if a worker wakes late.
 func signalValue(state runState, park suspension) (json.RawMessage, bool) {
 	value, ok := state.Signals[park.Name]
-	return value.Value, park.Signal && ok && value.At.Before(park.Deadline)
+	return value.Value, park.Signal && ok && (park.Deadline.IsZero() || value.At.Before(park.Deadline))
 }

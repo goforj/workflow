@@ -4,19 +4,21 @@
 
 Workflow invokes a registered function from the top on every advance. Put external reads and writes inside named `Run.Do` or `Step` calls. Branch on the run input or a recorded result. Keep a name unique within a run, including names produced in loops. Return errors from workflow operations to the engine so it can park the run or record the failure. Represent business decisions as typed results so replay takes the same branch.
 
-Use durable step names in code changes. Renaming a step gives it a new checkpoint identity. Keep recorded result types compatible with previously stored JSON. Register a new definition name for incompatible changes and keep the previous definition available until its runs finish. Deploy retry-aware workers before using scheduled step retries or cancellation. Those operations can write version 2 state, which older workers cannot read.
+Use stable step names in code changes. Renaming a step gives it a new checkpoint identity. Keep result and signal types compatible with previously stored JSON. Register a new definition name for incompatible changes and keep the previous definition available until its runs finish. Deploy the current library to all producers and workers sharing a store before using deadline-free waits, permanent failures, persisted per-step timeouts, or purge. These features can write version 3 state. Older binaries reject that state with `ErrState`.
 
-If a worker exits after an external side effect but before saving the checkpoint, the next worker can call the step again. Use the run ID and step name as an idempotency key at the service performing the side effect. Record only the values the workflow needs to branch later.
+If a worker exits after an external side effect but before saving the checkpoint, the next worker can call the step again. Call `CurrentStep(ctx)` inside `Run.Do` or `Step` and pass its `Key` to the external service. The key stays stable across automatic attempts, lease recovery, and `Engine.Retry`. Namespace the key if multiple workflow stores send writes to the same service. `Attempt` starts at one and can repeat when the previous worker exits before saving its failure.
 
 ## Scheduling and recovery
 
-The store atomically commits the next deadline and run state. A parked timer keeps its original deadline. A signal can arrive before the run reaches the corresponding wait. Each signal name accepts one value per run, and an identical encoded value can be sent again. The worker persists the choice between a signal accepted before the deadline and a timeout.
+The store atomically commits the next deadline and run state. A parked timer keeps its original deadline. A signal can arrive before the run reaches the corresponding wait. Each signal name accepts one value per run, and an identical encoded value can be sent again. Declare a named `Signal[T]` to share the payload type between the sender and the workflow. Use `Signal.Await` to wait indefinitely or `Signal.Wait` to set a deadline. The worker persists the choice between a signal accepted before the deadline and a timeout. A run parked in `Await` has no scheduled wake-up until the matching value arrives.
 
 The Queue adapter submits due run IDs. Schedule periodic scans even if another caller dispatches after sending a signal. Multiple scans can submit the same ID, so a worker claims the stored record before running it. A claimed run is due again after its lease expires. The store rejects stale worker writes after a new claim. If a worker cannot find a definition, the run becomes due again when that claim expires. Other runs can advance while the registration is fixed. Set the lease long enough for one advance, and pass the supplied context through to I/O.
 
 Use `Adapter.WithPublisher` when the queue requires an explicit destination or when the scheduler publishes through a producer-only handle. The adapter keeps the worker registration on the original queue.
 
-Use `WithRetry` on a step to record failures and park the run until its backoff expires. Attempts count the initial call. If a worker exits before committing the failed attempt, the failure cannot consume the saved attempt budget. A worker shutdown also leaves that budget available for recovery.
+Use `WithRetry` on a step to record failures and park the run until its backoff expires. Attempts count the initial call. If the worker exits or shuts down before committing the failure, the saved attempt budget stays available for recovery. `WithTimeout` sets a deadline on each callback's context. Keep the worker lease longer than the time needed by one advance, and make callbacks honor the context. An expired step deadline can spend an attempt while the worker still owns the run. Use `Permanent(err)` when another automatic attempt would have the same outcome. Invalid step output encoding also stops automatic retries. Branch on `ErrPermanent` or `ErrAttemptsExhausted` for saved failures. To branch on business details during replay, save a typed step result that describes the decision.
+
+Use `Engine.ListRuns` to find runs by definition and status with the memory and SQLite stores. Pages use an ascending run ID cursor and bound the number of rows examined. Pass `NextAfterID` with the same filters even when no runs match on a page. A custom store implements `RunScanner` to support listing.
 
 Use `Engine.InspectRun` to read the run status and saved checkpoints from one revision. Checkpoints appear in name order. Inspection includes wait deadlines and recorded retry counts. It omits inputs, results, and signal values. An operation that fails before saving a checkpoint is visible through the run's failure category. Application logs own the error details.
 
@@ -29,6 +31,8 @@ Use `Engine.Cancel` to clear a pending wake-up and revoke the worker's claim. Re
 The SQLite store uses WAL mode and a local database file. Back up the database with a SQLite-aware backup procedure. Keep the database on a filesystem SQLite supports. Open the same file when restarting a worker. Use the memory store for isolated tests and process-local runs.
 
 Workflow encodes inputs, results, and signal values as JSON. Each value can contain up to 16 KiB of encoded data. Each run can retain 128 named operations and 128 signals. Keep sensitive business data in the application database and pass its identifiers into the workflow. The application owns access control for result, signal, and retry endpoints.
+
+Use `Engine.Purge` to remove a finished run's input, result, signals, and checkpoints. The run stays visible in listings with its original status, and `Start`, `Result`, and `Retry` return `ErrPurged` for its reserved ID. Purging a failed run gives up its checkpoints and retry eligibility. Apply your storage retention policy to database pages, WAL files, and backups as well.
 
 ## Run results
 

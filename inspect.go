@@ -35,6 +35,8 @@ const (
 	CheckpointRetrying CheckpointStatus = "retrying"
 	// CheckpointExhausted identifies a step that spent all of its attempts.
 	CheckpointExhausted CheckpointStatus = "exhausted"
+	// CheckpointFailed identifies a step that stopped on a permanent error.
+	CheckpointFailed CheckpointStatus = "failed"
 )
 
 // CheckpointSummary describes a saved operation without revealing its values.
@@ -90,7 +92,9 @@ func summarizeCheckpoint(name string, entry historyEntry) (CheckpointSummary, er
 			summary.MaxAttempts = retry.Attempts
 			summary.NextAttempt = retry.Next
 			summary.Status = CheckpointRetrying
-			if retry.Next.IsZero() {
+			if retry.Permanent {
+				summary.Status = CheckpointFailed
+			} else if retry.Next.IsZero() {
 				summary.Status = CheckpointExhausted
 			}
 		}

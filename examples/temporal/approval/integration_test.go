@@ -57,7 +57,10 @@ func TestTemporalApprovalSurvivesWorkerExit(t *testing.T) {
 	}
 
 	stop()
-	requireError(t, runs.Signal(ctx, id, approvalSignal, Decision{Approved: true}), nil)
+	ref := temporal.ExecutionRef{WorkflowID: id, RunID: executionID}
+	missing := temporal.ExecutionRef{WorkflowID: id, RunID: "00000000-0000-0000-0000-000000000001"}
+	requireError(t, native.SignalExecution(ctx, missing, approvalSignal, Decision{Approved: false}), workflow.ErrNotFound)
+	requireError(t, native.SignalExecution(ctx, ref, approvalSignal, Decision{Approved: true}), nil)
 	startApprovalWorker(t, queue, noticeFile)
 
 	var outcome Outcome
@@ -94,8 +97,13 @@ func TestTemporalCancellationObservesTerminalState(t *testing.T) {
 	requireError(t, err, nil)
 	id := "EXP-43:cancel:" + rand.Text()
 	requireError(t, native.Start(ctx, id, approvalDefinition, Expense{ID: "EXP-43"}), nil)
-	requireError(t, awaitApproval(ctx, sdk, id, ""), nil)
-	requireError(t, native.Cancel(ctx, id), nil)
+	info, err := sdk.DescribeWorkflowExecution(ctx, id, "")
+	requireError(t, err, nil)
+	ref := temporal.ExecutionRef{WorkflowID: id, RunID: info.GetWorkflowExecutionInfo().GetExecution().GetRunId()}
+	requireError(t, awaitApproval(ctx, sdk, id, ref.RunID), nil)
+	missing := temporal.ExecutionRef{WorkflowID: id, RunID: "00000000-0000-0000-0000-000000000001"}
+	requireError(t, native.CancelExecution(ctx, missing), workflow.ErrNotFound)
+	requireError(t, native.CancelExecution(ctx, ref), nil)
 	if err := native.Result(ctx, id, nil); !temporalerrors.IsCanceledError(err) {
 		t.Fatalf("result error = %v, want Temporal cancellation", err)
 	}

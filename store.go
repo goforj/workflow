@@ -119,3 +119,33 @@ func (s *MemoryStore) Due(ctx context.Context, through time.Time, limit int) ([]
 	}
 	return ids, nil
 }
+
+// Scan visits runs in ID order for operator listing. It releases the store lock
+// before calling visit so the callback can safely use the store.
+func (s *MemoryStore) Scan(ctx context.Context, afterID string, limit int, visit func(Record) error) error {
+	if limit < 1 {
+		return ErrInvalid
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	ids := make([]string, 0, len(s.records))
+	for id := range s.records {
+		if id > afterID {
+			ids = append(ids, id)
+		}
+	}
+	s.mu.Unlock()
+	sort.Strings(ids)
+	for _, id := range ids[:min(limit, len(ids))] {
+		record, err := s.Load(ctx, id)
+		if err != nil {
+			return err
+		}
+		if err := visit(record); err != nil {
+			return err
+		}
+	}
+	return nil
+}

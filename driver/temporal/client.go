@@ -92,6 +92,15 @@ func (c *Client) Signal(ctx context.Context, id, name string, input any) error {
 	return translate(c.sdk.SignalWorkflow(ctx, id, "", name, input))
 }
 
+// SignalExecution sends a signal to an exact run. If that run closes, the
+// signal never falls through to a replacement under the same workflow ID.
+func (c *Client) SignalExecution(ctx context.Context, ref ExecutionRef, name string, input any) error {
+	if !validName(ref.WorkflowID) || !validName(ref.RunID) || !validName(name) {
+		return workflow.ErrInvalid
+	}
+	return translate(c.sdk.SignalWorkflow(ctx, ref.WorkflowID, ref.RunID, name, input))
+}
+
 // Cancel submits a cooperative cancellation request to the current execution.
 // Inspect can report Running while the workflow processes the request.
 func (c *Client) Cancel(ctx context.Context, id string) error {
@@ -99,6 +108,15 @@ func (c *Client) Cancel(ctx context.Context, id string) error {
 		return workflow.ErrInvalid
 	}
 	return translate(c.sdk.CancelWorkflow(ctx, id, ""))
+}
+
+// CancelExecution requests cooperative cancellation of an exact run. A newer
+// execution under the same workflow ID is unaffected.
+func (c *Client) CancelExecution(ctx context.Context, ref ExecutionRef) error {
+	if !validName(ref.WorkflowID) || !validName(ref.RunID) {
+		return workflow.ErrInvalid
+	}
+	return translate(c.sdk.CancelWorkflow(ctx, ref.WorkflowID, ref.RunID))
 }
 
 // Result waits for the native result and decodes it into a non-nil pointer.
