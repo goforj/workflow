@@ -1,0 +1,395 @@
+package workflow
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+)
+
+const (
+	stateVersion = 1
+	maxNameBytes = 128
+	maxValueSize = 16 << 10
+	maxEntries   = 128
+)
+
+var (
+	// ErrNotFound indicates that the store has no run for the given ID.
+	ErrNotFound = errors.New("workflow: run not found")
+	// ErrConflict indicates an ID or signal name already holds a different value.
+	ErrConflict = errors.New("workflow: conflicting value")
+	// ErrDefinition indicates that a worker lacks the registered workflow definition.
+	ErrDefinition = errors.New("workflow: definition not registered")
+	// ErrInvalid indicates an invalid name, duration, configuration, or step sequence.
+	ErrInvalid = errors.New("workflow: invalid argument or workflow operation")
+	// ErrLimit indicates that a value or operation count exceeded the run's limits.
+	ErrLimit = errors.New("workflow: run limit exceeded")
+	// ErrClosed indicates that the operation requires a run in a different status.
+	ErrClosed = errors.New("workflow: operation unavailable in this run status")
+	// ErrLeaseLost indicates that this worker's claim can no longer commit progress.
+	ErrLeaseLost = errors.New("workflow: worker lease lost")
+	// ErrState indicates that persisted state cannot be read by this version.
+	ErrState = errors.New("workflow: invalid or unsupported persisted state")
+
+	errSuspended = errors.New("workflow: run suspended")
+)
+
+// Status describes the durable state of a workflow run.
+type Status string
+
+const (
+	// Pending identifies a run ready for its first or next attempt.
+	Pending Status = "pending"
+	// Running identifies a run claimed by a worker.
+	Running Status = "running"
+	// Waiting identifies a run parked until a deadline or signal.
+	Waiting Status = "waiting"
+	// Completed identifies a run whose function returned successfully.
+	Completed Status = "completed"
+	// Failed identifies a run whose function returned an error or panicked.
+	Failed Status = "failed"
+)
+
+// Snapshot describes a run without exposing inputs or recorded step values.
+type Snapshot struct {
+	ID         string
+	Definition string
+	Status     Status
+	DueAt      time.Time
+	WaitingFor string
+	Failure    string
+}
+
+// Config controls how long one worker can advance a run. A zero Lease uses one
+// minute. A custom Clock must be safe for concurrent use, return nonzero times,
+// and agree across workers sharing the same store.
+type Config struct {
+	Lease time.Duration
+	Clock func() time.Time
+}
+
+// Engine advances runs through one or more steps. The store and workflow
+// definitions can be shared by concurrent workers.
+type Engine struct {
+	store Store
+	lease time.Duration
+	now   func() time.Time
+
+	mu          sync.RWMutex
+	definitions map[string]definition
+}
+
+type definition func(*Run, json.RawMessage) error
+
+type runState struct {
+	Version    int                     `json:"version"`
+	Definition string                  `json:"definition"`
+	Input      json.RawMessage         `json:"input"`
+	Status     Status                  `json:"status"`
+	Claim      int64                   `json:"claim,omitempty"`
+	Wait       suspension              `json:"wait"`
+	Failure    string                  `json:"failure,omitempty"`
+	History    map[string]historyEntry `json:"history,omitempty"`
+	Signals    map[string]signal       `json:"signals,omitempty"`
+}
+
+type signal struct {
+	At    time.Time       `json:"at"`
+	Value json.RawMessage `json:"value"`
+}
+
+type historyEntry struct {
+	Kind     string          `json:"kind"`
+	Value    json.RawMessage `json:"value,omitempty"`
+	Deadline time.Time       `json:"deadline,omitempty"`
+	Resolved bool            `json:"resolved,omitempty"`
+}
+
+type suspension struct {
+	Name     string    `json:"name,omitempty"`
+	Deadline time.Time `json:"deadline,omitempty"`
+	Signal   bool      `json:"signal,omitempty"`
+}
+
+// New constructs an engine around the caller-owned store.
+func New(store Store, config Config) (*Engine, error) {
+	if store == nil || config.Lease < 0 {
+		return nil, ErrInvalid
+	}
+	if config.Lease == 0 {
+		config.Lease = time.Minute
+	}
+	if config.Clock == nil {
+		config.Clock = time.Now
+	}
+	return &Engine{store: store, lease: config.Lease, now: config.Clock, definitions: make(map[string]definition)}, nil
+}
+
+// Register binds a typed Go function to a stable definition name. Keep the name
+// and its input encoding compatible until runs created with it finish.
+func Register[T any](engine *Engine, name string, handle func(*Run, T) error) error {
+	if !validName(name) || handle == nil {
+		return ErrInvalid
+	}
+	engine.mu.Lock()
+	defer engine.mu.Unlock()
+	if _, exists := engine.definitions[name]; exists {
+		return ErrConflict
+	}
+	engine.definitions[name] = func(run *Run, raw json.RawMessage) error {
+		var input T
+		if err := json.Unmarshal(raw, &input); err != nil {
+			return ErrState
+		}
+		return handle(run, input)
+	}
+	return nil
+}
+
+// Start persists a run that a worker can advance. Repeating the same ID,
+// definition, and JSON input is safe even after an ambiguous storage error.
+func (e *Engine) Start(ctx context.Context, id, name string, input any) error {
+	if !validName(id) {
+		return ErrInvalid
+	}
+	if e.definition(name) == nil {
+		return ErrDefinition
+	}
+	value, err := encodeValue(input)
+	if err != nil {
+		return err
+	}
+	record := Record{ID: id, DueAt: e.now().UTC()}
+	state := runState{Version: stateVersion, Definition: name, Input: value, Status: Pending}
+	created, err := e.persist(ctx, record, state)
+	if err != nil || created {
+		return err
+	}
+	_, existing, err := e.load(ctx, id)
+	if err != nil {
+		return err
+	}
+	if existing.Definition != name || !bytes.Equal(existing.Input, value) {
+		return ErrConflict
+	}
+	return nil
+}
+
+// Inspect returns the last committed status of a run.
+func (e *Engine) Inspect(ctx context.Context, id string) (Snapshot, error) {
+	record, state, err := e.load(ctx, id)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	return Snapshot{
+		ID: record.ID, Definition: state.Definition, Status: state.Status, DueAt: record.DueAt,
+		WaitingFor: state.Wait.Name, Failure: state.Failure,
+	}, nil
+}
+
+// Due lists runs a worker can advance now, including expired worker claims.
+// A worker still claims each run independently when it calls Advance.
+func (e *Engine) Due(ctx context.Context, limit int) ([]string, error) {
+	if limit < 1 {
+		return nil, ErrInvalid
+	}
+	return e.store.Due(ctx, e.now().UTC(), limit)
+}
+
+// Signal saves a value for a named wait, including when it arrives early.
+// Repeating the same value is safe. Each name accepts one value per run.
+func (e *Engine) Signal(ctx context.Context, id, name string, input any) error {
+	if !validName(name) {
+		return ErrInvalid
+	}
+	value, err := encodeValue(input)
+	if err != nil {
+		return err
+	}
+	return e.change(ctx, id, func(record *Record, state *runState) (bool, error) {
+		if old, exists := state.Signals[name]; exists {
+			if !bytes.Equal(old.Value, value) {
+				return false, ErrConflict
+			}
+			return false, nil
+		}
+		if state.Status == Completed || state.Status == Failed {
+			return false, ErrClosed
+		}
+		if len(state.Signals) >= maxEntries {
+			return false, ErrLimit
+		}
+		if state.Signals == nil {
+			state.Signals = make(map[string]signal)
+		}
+		now := e.now().UTC()
+		state.Signals[name] = signal{At: now, Value: value}
+		if state.Status == Waiting && state.Wait.Signal && state.Wait.Name == name && now.Before(record.DueAt) {
+			record.DueAt = now
+		}
+		return true, nil
+	})
+}
+
+// Retry makes a failed run eligible for another attempt with the same checkpoints.
+func (e *Engine) Retry(ctx context.Context, id string) error {
+	return e.change(ctx, id, func(record *Record, state *runState) (bool, error) {
+		if state.Status != Failed {
+			return false, ErrClosed
+		}
+		state.Status = Pending
+		state.Failure = ""
+		record.DueAt = e.now().UTC()
+		return true, nil
+	})
+}
+
+// Advance claims one due run and executes it until it waits or finishes. Duplicate
+// deliveries and early deliveries are safe. Business failures appear in Inspect.
+func (e *Engine) Advance(ctx context.Context, id string) error {
+	record, state, err := e.load(ctx, id)
+	if err != nil {
+		return err
+	}
+	now := e.now().UTC()
+	if record.DueAt.IsZero() || record.DueAt.After(now) {
+		return nil
+	}
+	record.DueAt = now.Add(e.lease)
+	state.Status = Running
+	state.Claim = record.Revision + 1
+	state.Wait = suspension{}
+	ok, err := e.persist(ctx, record, state)
+	if err != nil || !ok {
+		return err
+	}
+
+	handle := e.definition(state.Definition)
+	if handle == nil {
+		return ErrDefinition
+	}
+
+	work, cancel := context.WithTimeout(ctx, e.lease)
+	defer cancel()
+	run := &Run{engine: e, ctx: work, id: record.ID, claim: state.Claim, used: make(map[string]struct{})}
+	failure := invoke(handle, run, state.Input)
+	if run.storeErr != nil {
+		return run.storeErr
+	}
+	if err := work.Err(); err != nil {
+		return err
+	}
+	return run.save(func(record *Record, state *runState) {
+		state.Claim = 0
+		record.DueAt = time.Time{}
+		switch {
+		case failure != "":
+			state.Status = Failed
+			state.Failure = failure
+		case !run.park.Deadline.IsZero():
+			state.Status = Waiting
+			state.Wait = run.park
+			record.DueAt = run.park.Deadline
+			if _, ready := signalValue(*state, run.park); ready {
+				record.DueAt = e.now().UTC()
+			}
+		default:
+			state.Status = Completed
+		}
+	})
+}
+
+// invoke distinguishes application failures from a normal suspension and keeps
+// application error text and panic values out of persisted state.
+func invoke(handle definition, run *Run, input json.RawMessage) (failure string) {
+	defer func() {
+		if recover() != nil {
+			failure = "workflow panicked"
+		}
+	}()
+	switch err := handle(run, input); {
+	case err == nil:
+		return ""
+	case errors.Is(err, errSuspended):
+		return ""
+	default:
+		return "workflow returned an error"
+	}
+}
+
+// definition reads the process-local registration without locking user code.
+func (e *Engine) definition(name string) definition {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.definitions[name]
+}
+
+// load decodes the version owned by the workflow engine.
+func (e *Engine) load(ctx context.Context, id string) (Record, runState, error) {
+	record, err := e.store.Load(ctx, id)
+	if err != nil {
+		return Record{}, runState{}, err
+	}
+	var state runState
+	if err := json.Unmarshal(record.State, &state); err != nil || state.Version != stateVersion {
+		return Record{}, runState{}, ErrState
+	}
+	return record, state, nil
+}
+
+// persist creates revision one or commits against the revision the caller read.
+func (e *Engine) persist(ctx context.Context, record Record, state runState) (bool, error) {
+	var err error
+	record.State, err = json.Marshal(state)
+	if err != nil {
+		return false, err
+	}
+	record.Revision++
+	if record.Revision == 1 {
+		return e.store.Create(ctx, record)
+	}
+	return e.store.Update(ctx, record)
+}
+
+// change retries a mutation when a concurrent worker or sender changes the run.
+func (e *Engine) change(ctx context.Context, id string, mutate func(*Record, *runState) (bool, error)) error {
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		record, state, err := e.load(ctx, id)
+		if err != nil {
+			return err
+		}
+		changed, err := mutate(&record, &state)
+		if err != nil || !changed {
+			return err
+		}
+		committed, err := e.persist(ctx, record, state)
+		if err != nil || committed {
+			return err
+		}
+	}
+}
+
+// validName bounds identifiers used as durable keys and rejects ambiguous whitespace.
+func validName(name string) bool {
+	return name != "" && len(name) <= maxNameBytes && strings.TrimSpace(name) == name && utf8.ValidString(name)
+}
+
+// encodeValue applies the same storage limit to inputs, signals, and step results.
+func encodeValue(value any) (json.RawMessage, error) {
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return nil, ErrInvalid
+	}
+	if len(raw) > maxValueSize {
+		return nil, ErrLimit
+	}
+	return raw, nil
+}

@@ -1,0 +1,121 @@
+package workflow
+
+import (
+	"bytes"
+	"context"
+	"sort"
+	"sync"
+	"time"
+)
+
+// Record is the versioned unit of durable storage. A zero DueAt marks a run
+// that does not need a worker. State is opaque to stores.
+type Record struct {
+	ID       string
+	Revision int64
+	DueAt    time.Time
+	State    []byte
+}
+
+// Store persists workflow runs and supports concurrent producers and workers.
+// Implementations must atomically commit each write, retain their own copy of
+// State, and return a caller-owned copy when loading a record.
+type Store interface {
+	// Create inserts revision 1 and reports whether it won a race for the ID.
+	Create(ctx context.Context, record Record) (bool, error)
+	// Load returns ErrNotFound when the ID is absent.
+	Load(ctx context.Context, id string) (Record, error)
+	// Update replaces a record only if its current revision is one less than
+	// record.Revision. It reports false for missing rows and lost races.
+	Update(ctx context.Context, record Record) (bool, error)
+	// Due returns up to limit nonzero deadlines at or before through.
+	// It orders results by deadline, then by ID.
+	Due(ctx context.Context, through time.Time, limit int) ([]string, error)
+}
+
+// MemoryStore keeps workflow records in a single process for tests and local use.
+type MemoryStore struct {
+	mu      sync.Mutex
+	records map[string]Record
+}
+
+// NewMemoryStore returns an empty store for workflows that can lose state on exit.
+func NewMemoryStore() *MemoryStore {
+	return &MemoryStore{records: make(map[string]Record)}
+}
+
+// Create reserves the ID before another goroutine can insert the same run.
+func (s *MemoryStore) Create(ctx context.Context, record Record) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, exists := s.records[record.ID]; exists {
+		return false, nil
+	}
+	record.State = bytes.Clone(record.State)
+	s.records[record.ID] = record
+	return true, nil
+}
+
+// Load returns a snapshot that the caller can decode without holding the lock.
+func (s *MemoryStore) Load(ctx context.Context, id string) (Record, error) {
+	if err := ctx.Err(); err != nil {
+		return Record{}, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	record, exists := s.records[id]
+	if !exists {
+		return Record{}, ErrNotFound
+	}
+	record.State = bytes.Clone(record.State)
+	return record, nil
+}
+
+// Update commits the next revision without overwriting another worker's changes.
+func (s *MemoryStore) Update(ctx context.Context, record Record) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	current, exists := s.records[record.ID]
+	if !exists || current.Revision != record.Revision-1 {
+		return false, nil
+	}
+	record.State = bytes.Clone(record.State)
+	s.records[record.ID] = record
+	return true, nil
+}
+
+// Due orders work consistently with persistent stores so tests observe the same priority.
+func (s *MemoryStore) Due(ctx context.Context, through time.Time, limit int) ([]string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if limit < 1 {
+		return nil, ErrInvalid
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var matches []Record
+	for _, record := range s.records {
+		if !record.DueAt.IsZero() && !record.DueAt.After(through) {
+			matches = append(matches, record)
+		}
+	}
+	sort.Slice(matches, func(i, j int) bool {
+		if matches[i].DueAt.Equal(matches[j].DueAt) {
+			return matches[i].ID < matches[j].ID
+		}
+		return matches[i].DueAt.Before(matches[j].DueAt)
+	})
+	matches = matches[:min(limit, len(matches))]
+	ids := make([]string, len(matches))
+	for i, record := range matches {
+		ids[i] = record.ID
+	}
+	return ids, nil
+}

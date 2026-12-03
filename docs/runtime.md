@@ -1,0 +1,23 @@
+# Workflow runtime
+
+## Checkpoints
+
+Workflow invokes a registered function from the top on every advance. Put external reads and writes inside named `Run.Do` or `Step` calls. Branch on the run input or a recorded result. Keep a name unique within a run, including names produced in loops. Return errors from workflow operations to the engine so it can park the run or record the failure. Represent business decisions as typed results so replay takes the same branch.
+
+Use durable step names in code changes. Renaming a step gives it a new checkpoint identity. Keep recorded result types compatible with previously stored JSON. Register a new definition name for incompatible changes and keep the previous definition available until its runs finish.
+
+If a worker exits after an external side effect but before saving the checkpoint, the next worker can call the step again. Use the run ID and step name as an idempotency key at the service performing the side effect. Record only the values the workflow needs to branch later.
+
+## Scheduling and recovery
+
+The store atomically commits the next deadline and run state. A parked timer keeps its original deadline. A signal can arrive before the run reaches the corresponding wait. Each signal name accepts one value per run, and an identical encoded value can be sent again. The worker persists the choice between a signal accepted before the deadline and a timeout.
+
+The Queue adapter submits due run IDs. Schedule periodic scans even if another caller dispatches after sending a signal. Multiple scans can submit the same ID, so a worker claims the stored record before running it. A claimed run is due again after its lease expires. The store rejects stale worker writes after a new claim. If a worker cannot find a definition, the run becomes due again when that claim expires. Other runs can advance while the registration is fixed. Set the lease long enough for one advance, and pass the supplied context through to I/O.
+
+Inspect a failed run with `Engine.Inspect`. `Engine.Retry` makes it due while keeping its completed checkpoints. The failure status records a category, and application logs own the error details.
+
+## Storage
+
+The SQLite store uses WAL mode and a local database file. Back up the database with a SQLite-aware backup procedure. Keep the database on a filesystem SQLite supports. Open the same file when restarting a worker. Use the memory store for isolated tests and process-local runs.
+
+Workflow encodes inputs, step results, and signal values as JSON. Each value can contain up to 16 KiB of encoded data. Each run can retain 128 named operations and 128 signals. Keep sensitive business data in the application database and pass its identifiers into the workflow. The application owns access control for signal and retry endpoints.

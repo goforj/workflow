@@ -1,0 +1,6 @@
+# classification module-directory
+published .
+published driver/sqlite
+published adapter/queue
+tooling docs
+tooling examples

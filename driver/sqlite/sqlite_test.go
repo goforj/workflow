@@ -1,0 +1,218 @@
+package sqlite
+
+import (
+	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"testing"
+	"time"
+
+	"github.com/goforj/workflow"
+)
+
+const crashCode = 73
+
+// TestSQLiteStoreContract exercises durable revisions, ownership, and deadline ordering.
+func TestSQLiteStoreContract(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "workflow #1.db")
+	store, err := Open(ctx, path)
+	require(t, err, nil)
+	t.Cleanup(func() { require(t, store.Close(), nil) })
+	second, err := Open(ctx, path)
+	require(t, err, nil)
+	t.Cleanup(func() { require(t, second.Close(), nil) })
+	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	for _, rec := range []workflow.Record{
+		{ID: "b", DueAt: now},
+		{ID: "a", DueAt: now},
+		{ID: "first", DueAt: now.Add(-time.Second)},
+		{ID: "later", DueAt: now.Add(time.Second)},
+		{ID: "terminal"},
+	} {
+		rec.Revision = 1
+		rec.State = []byte("original")
+		ok, err := store.Create(ctx, rec)
+		require(t, err, nil)
+		if !ok {
+			t.Fatal("create lost without a contender")
+		}
+		ok, err = second.Create(ctx, rec)
+		require(t, err, nil)
+		if ok {
+			t.Fatal("duplicate create overwrote a record")
+		}
+		rec.State[0] = 'X'
+		got, err := second.Load(ctx, rec.ID)
+		require(t, err, nil)
+		if got.ID != rec.ID || got.Revision != 1 || !got.DueAt.Equal(rec.DueAt) || string(got.State) != "original" {
+			t.Fatalf("record = %+v", got)
+		}
+	}
+	ids, err := second.Due(ctx, now, 2)
+	require(t, err, nil)
+	if !reflect.DeepEqual(ids, []string{"first", "a"}) {
+		t.Fatalf("due IDs = %v", ids)
+	}
+	ok, err := second.Update(ctx, workflow.Record{ID: "first", Revision: 2, State: []byte("settled")})
+	require(t, err, nil)
+	if !ok {
+		t.Fatal("update failed")
+	}
+	ok, err = store.Update(ctx, workflow.Record{ID: "first", Revision: 2, DueAt: now, State: []byte("stale")})
+	require(t, err, nil)
+	if ok {
+		t.Fatal("stale worker updated a committed revision")
+	}
+	_, err = store.Load(ctx, "missing")
+	require(t, err, workflow.ErrNotFound)
+	ids, err = store.Due(ctx, now, 10)
+	require(t, err, nil)
+	if !reflect.DeepEqual(ids, []string{"a", "b"}) {
+		t.Fatalf("due IDs after settlement = %v", ids)
+	}
+}
+
+// TestSQLiteFailurePaths checks invalid deadlines and unavailable database handles.
+func TestSQLiteFailurePaths(t *testing.T) {
+	ctx := t.Context()
+	_, err := Open(ctx, "")
+	require(t, err, workflow.ErrInvalid)
+	_, err = Open(ctx, filepath.Join(t.TempDir(), "missing", "file"))
+	if err == nil {
+		t.Fatal("opened a DB in a missing directory")
+	}
+	bad := filepath.Join(t.TempDir(), "corrupt.db")
+	require(t, os.WriteFile(bad, []byte("not a sqlite database"), 0o600), nil)
+	if _, err := Open(ctx, bad); err == nil {
+		t.Fatal("opened a corrupt database")
+	}
+
+	store, err := Open(ctx, filepath.Join(t.TempDir(), "workflow.db"))
+	require(t, err, nil)
+	invalidTime := time.Date(3000, 1, 1, 0, 0, 0, 0, time.UTC)
+	invalid := workflow.Record{ID: "invalid", DueAt: invalidTime}
+	_, err = store.Create(ctx, invalid)
+	require(t, err, workflow.ErrInvalid)
+	_, err = store.Update(ctx, invalid)
+	require(t, err, workflow.ErrInvalid)
+	_, err = store.Due(ctx, invalidTime, 1)
+	require(t, err, workflow.ErrInvalid)
+	_, err = store.Due(ctx, time.Now(), 0)
+	require(t, err, workflow.ErrInvalid)
+	require(t, store.Close(), nil)
+	if _, err := store.Create(ctx, workflow.Record{}); err == nil {
+		t.Fatal("created record after close")
+	}
+	if _, err := store.Load(ctx, "absent"); err == nil || errors.Is(err, workflow.ErrNotFound) {
+		t.Fatalf("closed DB load = %v", err)
+	}
+	if _, err := store.Due(ctx, time.Now(), 1); err == nil {
+		t.Fatal("queried closed DB")
+	}
+}
+
+// TestSQLiteRecoversProcessExit proves a later process reuses committed step
+// results and finds a run whose previous worker exited before it could park.
+func TestSQLiteRecoversProcessExit(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestSQLiteCrashWorker$")
+	cmd.Env = append(os.Environ(), "WORKFLOW_CRASH_TEST_DIR="+dir)
+	out, err := cmd.CombinedOutput()
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != crashCode {
+		t.Fatalf("worker exit = %v, output: %s", err, out)
+	}
+	e, store := crashEngine(t, dir, time.Minute, false)
+	defer store.Close()
+	ids, err := e.Due(ctx, 10)
+	require(t, err, nil)
+	if !reflect.DeepEqual(ids, []string{"approval"}) {
+		t.Fatalf("dead worker's expired claim is missing: %v", ids)
+	}
+	require(t, e.Advance(ctx, ids[0]), nil)
+	state, err := e.Inspect(ctx, ids[0])
+	require(t, err, nil)
+	if state.Status != workflow.Waiting {
+		t.Fatalf("expected recovered wait, got %+v", state)
+	}
+	require(t, e.Signal(ctx, ids[0], "decision", true), nil)
+	require(t, e.Advance(ctx, ids[0]), nil)
+	state, err = e.Inspect(ctx, ids[0])
+	require(t, err, nil)
+	if state.Status != workflow.Completed {
+		t.Fatalf("expected completed, got %+v", state)
+	}
+	content, err := os.ReadFile(filepath.Join(dir, "requests.log"))
+	require(t, err, nil)
+	if string(content) != "request\n" {
+		t.Fatalf("committed request repeated: %q", content)
+	}
+}
+
+// TestSQLiteCrashWorker is executed in a child process by the recovery test.
+func TestSQLiteCrashWorker(t *testing.T) {
+	dir := os.Getenv("WORKFLOW_CRASH_TEST_DIR")
+	if dir == "" {
+		return
+	}
+	e, store := crashEngine(t, dir, 0, true)
+	defer store.Close()
+	require(t, e.Start(t.Context(), "approval", "approval.v1", nil), nil)
+	require(t, e.Advance(t.Context(), "approval"), nil)
+	t.Fatal("worker survived the injected exit")
+}
+
+// crashEngine registers the same workflow in the original process and its replacement.
+func crashEngine(t *testing.T, dir string, offset time.Duration, crash bool) (*workflow.Engine, *Store) {
+	t.Helper()
+	ctx := t.Context()
+	store, err := Open(ctx, filepath.Join(dir, "workflow.db"))
+	require(t, err, nil)
+	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC).Add(offset)
+	e, err := workflow.New(store, workflow.Config{Clock: func() time.Time { return now }})
+	require(t, err, nil)
+	require(t, workflow.Register(e, "approval.v1", func(r *workflow.Run, _ any) error {
+		if err := r.Do("request", func(context.Context) error {
+			file, err := os.OpenFile(filepath.Join(dir, "requests.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+			if err != nil {
+				return err
+			}
+			_, err = file.WriteString("request\n")
+			return errors.Join(err, file.Close())
+		}); err != nil {
+			return err
+		}
+		if crash {
+			os.Exit(crashCode)
+		}
+		_, _, err := workflow.Wait[bool](r, "decision", time.Hour)
+		return err
+	}), nil)
+	return e, store
+}
+
+// require preserves the store call site when reporting an error.
+func require(t *testing.T, got, want error) {
+	t.Helper()
+	if !errors.Is(got, want) {
+		t.Fatalf("error = %v, want %v", got, want)
+	}
+}
+
+// TestSQLiteMalformedDueRows proves a mismatched older schema cannot yield a fabricated run ID.
+func TestSQLiteMalformedDueRows(t *testing.T) {
+	ctx := t.Context()
+	store, err := Open(ctx, filepath.Join(t.TempDir(), "workflow.db"))
+	require(t, err, nil)
+	defer store.Close()
+	_, err = store.db.ExecContext(ctx, "CREATE TEMP TABLE workflow_runs (id TEXT, due_ns INTEGER); INSERT INTO workflow_runs VALUES (NULL, 1)")
+	require(t, err, nil)
+	if _, err := store.Due(ctx, time.Now(), 1); err == nil {
+		t.Fatal("null run ID did not surface a read error")
+	}
+}

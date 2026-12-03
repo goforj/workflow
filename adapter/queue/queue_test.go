@@ -1,0 +1,111 @@
+package queueadapter
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/goforj/queue"
+	"github.com/goforj/workflow"
+)
+
+// TestAdapterAdvancesAndResumes uses Queue's synchronous worker and the normal dispatch path.
+func TestAdapterAdvancesAndResumes(t *testing.T) {
+	ctx := t.Context()
+	engine, err := workflow.New(workflow.NewMemoryStore(), workflow.Config{})
+	require(t, err, nil)
+	transport, err := queue.NewSync()
+	require(t, err, nil)
+	adapter, err := New(engine, transport, "expense-workflow:advance")
+	require(t, err, nil)
+	adapter.Register()
+	require(t, transport.StartWorkers(ctx), nil)
+	defer func() { require(t, transport.Shutdown(ctx), nil) }()
+
+	approved := false
+	require(t, workflow.Register(engine, "expense.v1", func(run *workflow.Run, _ int) error {
+		decision, received, err := workflow.Wait[bool](run, "decision", time.Hour)
+		approved = received && decision
+		return err
+	}), nil)
+	require(t, engine.Start(ctx, "expense-42", "expense.v1", 42), nil)
+	require(t, adapter.DispatchDue(ctx, 10), nil)
+	state, err := engine.Inspect(ctx, "expense-42")
+	require(t, err, nil)
+	if state.Status != workflow.Waiting || approved {
+		t.Fatalf("expected waiting, got %+v", state)
+	}
+	require(t, engine.Signal(ctx, "expense-42", "decision", true), nil)
+	require(t, adapter.DispatchDue(ctx, 10), nil)
+	state, err = engine.Inspect(ctx, "expense-42")
+	require(t, err, nil)
+	if state.Status != workflow.Completed || !approved {
+		t.Fatalf("expected approval, got %+v", state)
+	}
+	require(t, adapter.DispatchDue(ctx, 0), workflow.ErrInvalid)
+	_, err = New(engine, transport, "")
+	require(t, err, workflow.ErrInvalid)
+}
+
+// TestInvalidQueuePayloads proves an incompatible wire payload cannot advance a run.
+func TestInvalidQueuePayloads(t *testing.T) {
+	ctx := t.Context()
+	engine, err := workflow.New(workflow.NewMemoryStore(), workflow.Config{})
+	require(t, err, nil)
+	transport, err := queue.NewSync()
+	require(t, err, nil)
+	adapter, err := New(engine, transport, "workflow:advance")
+	require(t, err, nil)
+	adapter.Register()
+	require(t, transport.StartWorkers(ctx), nil)
+	defer func() { require(t, transport.Shutdown(ctx), nil) }()
+	for _, payload := range []any{false, advancePayload{}} {
+		_, err := transport.WithContext(ctx).Dispatch(queue.NewJob("workflow:advance").Payload(payload))
+		if err == nil {
+			t.Fatal("invalid job accepted by synchronous worker")
+		}
+	}
+}
+
+// require keeps any queue or workflow error tied to the call that produced it.
+func require(t *testing.T, got, want error) {
+	t.Helper()
+	if !errors.Is(got, want) {
+		t.Fatalf("error = %v, want %v", got, want)
+	}
+}
+
+type dueStore struct {
+	workflow.Store
+	cancel func()
+}
+
+// Due simulates cancellation between discovery and enqueue.
+func (s dueStore) Due(ctx context.Context, now time.Time, limit int) ([]string, error) {
+	s.cancel()
+	return s.Store.Due(context.WithoutCancel(ctx), now, limit)
+}
+
+// TestDispatchFailure recovers from an unavailable worker and a cancelled poll.
+func TestDispatchFailure(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	q, err := queue.NewSync()
+	require(t, err, nil)
+	src := workflow.NewMemoryStore()
+	engine, err := workflow.New(src, workflow.Config{})
+	require(t, err, nil)
+	require(t, workflow.Register(engine, "test", func(*workflow.Run, int) error { return nil }), nil)
+	require(t, engine.Start(ctx, "run", "test", 0), nil)
+	a, err := New(engine, q, "missing:handler")
+	require(t, err, nil)
+	if err := a.DispatchDue(ctx, 1); err == nil {
+		t.Fatal("dispatch without a handler succeeded")
+	}
+	another, err := workflow.New(dueStore{Store: src, cancel: cancel}, workflow.Config{})
+	require(t, err, nil)
+	b, err := New(another, q, "missing:handler")
+	require(t, err, nil)
+	require(t, b.DispatchDue(ctx, 1), context.Canceled)
+}
