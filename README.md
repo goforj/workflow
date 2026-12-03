@@ -10,52 +10,102 @@ Write long-running business processes as Go functions. Workflow saves named step
 
 ## Quick start
 
-From a checkout with Go 1.26 or newer, run the [expense approval example](examples/approval/main.go). It stores the run in SQLite and reopens the database before delivering the decision.
+Start an expense approval in memory, see it wait for a signal, then approve it. Clone the repository and run the example with Go 1.26 or newer.
 
 ```sh
-cd examples
-go run ./approval
+git clone https://github.com/goforj/workflow.git
+cd workflow
+go -C examples run ./quickstart
 ```
 
 ```text
-Requested approval for EXP-42 from Priya (8290 cents)
-EXP-42 is waiting for decision
+Requested approval for EXP-42 from Priya
+EXP-42 is waiting for approval
 Approved EXP-42
 ```
 
-The approval request and decision are in the same function. On each advance, Workflow starts the function from the top. A named operation reuses its recorded result, so the approval request appears once in this example.
+`main` registers the workflow, starts the run, and advances it until `Wait` parks it. After the signal, the second `Advance` reuses the completed notification step and finishes the approval.
 
 ```go
-func approveExpense(run *workflow.Run, expense Expense) error {
-	if err := run.Do("request approval", func(ctx context.Context) error {
-		// In an app, use run.ID() and the step name as the request's idempotency key.
-		_, err := fmt.Printf("Requested approval for %s from %s (%d cents)\n",
-			expense.ID, expense.Reviewer, expense.AmountCents)
-		// Requested approval for EXP-42 from Priya (8290 cents)
-		return err
-	}); err != nil {
-		return err
+package main
+
+import (
+	"context"
+	"fmt"
+	"log"
+	"time"
+
+	"github.com/goforj/workflow"
+)
+
+// Expense identifies the expense and who can approve it.
+type Expense struct {
+	ID       string
+	Reviewer string
+}
+
+// main starts an expense approval, delivers the signal, and advances the run again.
+func main() {
+	ctx := context.Background()
+	engine, err := workflow.New(workflow.NewMemoryStore(), workflow.Config{})
+	if err != nil {
+		log.Fatal(err)
 	}
 
-	decision, received, err := workflow.Wait[Decision](run, "decision", 48*time.Hour)
-	if err != nil {
-		return err
-	}
-	return run.Do("record decision", func(ctx context.Context) error {
-		switch {
-		case !received:
-			fmt.Printf("Expired %s\n", expense.ID)
-		case decision.Approved:
-			fmt.Printf("Approved %s\n", expense.ID)
-			// Approved EXP-42
-		default:
-			fmt.Printf("Declined %s\n", expense.ID)
+	if err := workflow.Register(engine, "expense-approval", func(run *workflow.Run, expense Expense) error {
+		if err := run.Do("request approval", func(context.Context) error {
+			_, err := fmt.Printf("Requested approval for %s from %s\n", expense.ID, expense.Reviewer)
+			// Requested approval for EXP-42 from Priya
+			return err
+		}); err != nil {
+			return err
+		}
+		_, received, err := workflow.Wait[struct{}](run, "approval", 24*time.Hour)
+		if err != nil {
+			return err
+		}
+		if !received {
+			return fmt.Errorf("approval timed out for %s", expense.ID)
 		}
 		return nil
-	})
+	}); err != nil {
+		log.Fatal(err)
+	}
+
+	expense := Expense{ID: "EXP-42", Reviewer: "Priya"}
+	if err := engine.Start(ctx, expense.ID, "expense-approval", expense); err != nil {
+		log.Fatal(err)
+	}
+	if err := engine.Advance(ctx, expense.ID); err != nil {
+		log.Fatal(err)
+	}
+	state, err := engine.Inspect(ctx, expense.ID)
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Printf("%s is %s for %s\n", expense.ID, state.Status, state.WaitingFor)
+	// EXP-42 is waiting for approval
+
+	if err := engine.Signal(ctx, expense.ID, "approval", struct{}{}); err != nil {
+		log.Fatal(err)
+	}
+	if err := engine.Advance(ctx, expense.ID); err != nil {
+		log.Fatal(err)
+	}
+	state, err = engine.Inspect(ctx, expense.ID)
+	if err != nil {
+		log.Fatal(err)
+	}
+	if state.Status != workflow.Completed {
+		log.Fatalf("expected completed, got %s", state.Status)
+	}
+	fmt.Printf("Approved %s\n", expense.ID)
+	// Approved EXP-42
 }
 
 ```
+
+For an example that reopens a database before delivering the decision, run `go -C examples run ./approval`. [SQLite approval program](examples/approval/main.go)
 
 ## Stores and workers
 

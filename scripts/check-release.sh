@@ -18,39 +18,6 @@ verify_module() {
 	fi
 }
 
-cat > "$target/memory.go" <<'EOF_GO'
-package main
-
-import (
-	"context"
-	"log"
-
-	"github.com/goforj/workflow"
-)
-
-// main verifies a core-only consumer can start and complete a run.
-func main() {
-	ctx := context.Background()
-	e, err := workflow.New(workflow.NewMemoryStore(), workflow.Config{})
-	if err != nil {
-		log.Fatal(err)
-	}
-	if err := workflow.Register(e, "smoke", func(*workflow.Run, int) error { return nil }); err != nil {
-		log.Fatal(err)
-	}
-	if err := e.Start(ctx, "smoke-1", "smoke", 1); err != nil {
-		log.Fatal(err)
-	}
-	if err := e.Advance(ctx, "smoke-1"); err != nil {
-		log.Fatal(err)
-	}
-	snapshot, err := e.Inspect(ctx, "smoke-1")
-	if err != nil || snapshot.Status != workflow.Completed {
-		log.Fatalf("smoke run = %+v, error = %v", snapshot, err)
-	}
-}
-EOF_GO
-
 copy_temporal_example() {
 	source_dir="$repo_root/examples/temporal/approval"
 	cp "$source_dir/main.go" "$source_dir/definition.go" "$source_dir/diagnose.go" "$source_dir/recover.go" "$1"
@@ -64,7 +31,7 @@ for composition in core sqlite queue temporal combined; do
 	case "$composition" in
 		core)
 			go mod edit -require="github.com/goforj/workflow@$version"
-			cp "$target/memory.go" main.go
+			cp "$repo_root/examples/quickstart/main.go" main.go
 			;;
 		sqlite)
 			go mod edit -require="github.com/goforj/workflow/driver/sqlite@$version"

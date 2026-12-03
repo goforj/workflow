@@ -14,9 +14,9 @@ import (
 	"text/template"
 )
 
-// main regenerates the README from its template and the executable approval example.
+// main regenerates the README from its template and the executable examples.
 func main() {
-	check := flag.Bool("check", false, "check that README.md matches the template and example")
+	check := flag.Bool("check", false, "check that README.md matches the template and examples")
 	flag.Parse()
 	if err := generate("..", *check); err != nil {
 		log.Fatal(err)
@@ -25,7 +25,7 @@ func main() {
 
 // generate renders a projection and can compare it without modifying the checkout.
 func generate(root string, check bool) error {
-	const example = "/examples/approval/main.go"
+	const example = "/examples/quickstart/main.go"
 	program, err := os.ReadFile(root + example)
 	if err != nil {
 		return err
@@ -35,6 +35,7 @@ func generate(root string, check bool) error {
 		return err
 	}
 	for _, name := range []string{
+		"/examples/approval/main.go",
 		"/examples/operations/main.go",
 		"/examples/temporal/approval/main.go",
 		"/examples/temporal/approval/diagnose.go",
@@ -120,7 +121,7 @@ func snippets(program []byte) (map[string]string, error) {
 			if active == "" || active != name || len(lines) == 0 {
 				return nil, fmt.Errorf("invalid end for example region %q", name)
 			}
-			regions[active] = strings.Join(lines, "\n")
+			regions[active] = strings.TrimLeft(strings.Join(lines, "\n"), "\n")
 			active = ""
 			continue
 		}
@@ -151,9 +152,12 @@ func expectedOutput(program *ast.File) (string, error) {
 // calls verifies the advertised symbol appears as a call in the extracted example.
 func calls(source, symbol string) bool {
 	var wrapped string
-	if strings.HasPrefix(source, "func ") {
+	switch {
+	case strings.HasPrefix(source, "package "):
+		wrapped = source
+	case strings.HasPrefix(source, "func "):
 		wrapped = "package example\n" + source
-	} else {
+	default:
 		wrapped = "package example\nfunc example() {\n" + source + "\n}"
 	}
 	file, err := parser.ParseFile(token.NewFileSet(), "snippet.go", wrapped, 0)
