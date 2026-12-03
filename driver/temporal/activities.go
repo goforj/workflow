@@ -33,15 +33,18 @@ const (
 // ActivitySummary describes a scheduled activity without its payloads or error text.
 // Attempt is the latest recorded attempt number. Zero means Temporal provided
 // no attempt number for this activity. PendingState comes from Describe.
+// WorkflowTaskCompletedEventID identifies the task that scheduled the activity,
+// or is zero when the scheduling event does not report a workflow task.
 type ActivitySummary struct {
-	ID               string
-	Name             string
-	ScheduledEventID int64
-	Attempt          int32
-	Outcome          ActivityOutcome
-	PendingState     enums.PendingActivityState
-	RetryState       enums.RetryState
-	Failure          string
+	ID                           string
+	Name                         string
+	ScheduledEventID             int64
+	WorkflowTaskCompletedEventID int64
+	Attempt                      int32
+	Outcome                      ActivityOutcome
+	PendingState                 enums.PendingActivityState
+	RetryState                   enums.RetryState
+	Failure                      string
 }
 
 // ExecutionDetails describes an exact run and its activities in scheduling order.
@@ -126,7 +129,11 @@ func (p *activityProjection) record(event *historypb.HistoryEvent) error {
 		p.bySchedule[event.GetEventId()] = len(p.activities)
 		p.unsettled[id] = len(p.activities)
 		p.activities = append(p.activities, ActivitySummary{
-			ID: id, Name: name, ScheduledEventID: event.GetEventId(), Outcome: ActivityUnsettled,
+			ID:                           id,
+			Name:                         name,
+			ScheduledEventID:             event.GetEventId(),
+			WorkflowTaskCompletedEventID: attrs.GetWorkflowTaskCompletedEventId(),
+			Outcome:                      ActivityUnsettled,
 		})
 	case enums.EVENT_TYPE_ACTIVITY_TASK_STARTED:
 		attrs := event.GetActivityTaskStartedEventAttributes()

@@ -138,7 +138,7 @@ func snapshotStatus(value enums.WorkflowExecutionStatus) (workflow.Status, strin
 	}
 }
 
-// acceptanceUnknown recognizes errors that can interrupt a response after a start commits.
+// acceptanceUnknown recognizes errors that can interrupt a response after a mutation commits.
 func acceptanceUnknown(err error) bool {
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return true

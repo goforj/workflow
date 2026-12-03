@@ -14,6 +14,8 @@ const (
 	approvalDefinition = "expense.approval.v1"
 	approvalSignal     = "decision"
 	requestActivity    = "expenses.request-approval.v1"
+	exportDefinition   = "expense.approval-and-export.v1"
+	exportActivity     = "expenses.export-approved.v1"
 )
 
 // Expense is the information the reviewer sees in the approval request.
@@ -38,6 +40,12 @@ type Outcome struct {
 func registerApproval(registry worker.Registry, request func(context.Context, Expense) error) {
 	registry.RegisterWorkflowWithOptions(approveExpense, workflow.RegisterOptions{Name: approvalDefinition})
 	registry.RegisterActivityWithOptions(request, activity.RegisterOptions{Name: requestActivity})
+}
+
+// registerExpenseExport keeps the export in a separate definition so existing approvals replay unchanged.
+func registerExpenseExport(registry worker.Registry, export func(context.Context, Expense) error) {
+	registry.RegisterWorkflowWithOptions(approveAndExportExpense, workflow.RegisterOptions{Name: exportDefinition})
+	registry.RegisterActivityWithOptions(export, activity.RegisterOptions{Name: exportActivity})
 }
 
 // approveExpense keeps the external notification in an activity so replay can
@@ -65,4 +73,17 @@ func approveExpense(ctx workflow.Context, expense Expense) (Outcome, error) {
 		}
 	}
 	return result, nil
+}
+
+// approveAndExportExpense waits for approval before scheduling the ledger export.
+func approveAndExportExpense(ctx workflow.Context, expense Expense) (Outcome, error) {
+	outcome, err := approveExpense(ctx, expense)
+	if err != nil || outcome.Status != "approved" {
+		return outcome, err
+	}
+	activityCtx := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
+		StartToCloseTimeout: 10 * time.Second,
+		RetryPolicy:         &temporal.RetryPolicy{MaximumAttempts: 3},
+	})
+	return outcome, workflow.ExecuteActivity(activityCtx, exportActivity, expense).Get(ctx, nil)
 }

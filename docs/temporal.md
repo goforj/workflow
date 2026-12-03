@@ -32,6 +32,28 @@ go -C examples/temporal run ./approval -diagnose
 expenses.request-approval.v1: failed after 3 attempts
 ```
 
+## Recover a failed execution
+
+After you fix the cause of an activity failure, call `ResetFailedExecution` with the failed run's exact workflow ID and run ID. Pass the Temporal namespace, an audit reason, and a request ID you can reuse if you repeat the same reset. The namespace must match the namespace you inspected.
+
+Set `WorkflowTaskFinishEventID` to the activity summary's `WorkflowTaskCompletedEventID`. Temporal creates a new run under the same workflow ID and retains history before the selected event. Completed activities in that history reuse their recorded results. Activities scheduled by the selected workflow task or any later task can execute again. Signals, updates, Nexus operations, and cancellation requests after the boundary are excluded from reapplication.
+
+The driver checks that the supplied run is still the current failed run. It returns `workflow.ErrConflict` when another run is current and `workflow.ErrClosed` when the current run has a different status. Temporal can terminate a newer run if it becomes current between the check and the reset. Coordinate resets and other operations that can replace the same workflow ID. If the driver returns `temporal.ErrResetAcceptanceUnknown`, inspect the current execution before attempting another reset.
+
+Run the recovery example against a development Temporal service. It fixes a simulated ledger outage, resets the failed expense export, and gets the result from the replacement run. The recorded approval and the completed notification activity carry over.
+
+```sh
+go -C examples/temporal run ./approval -recover
+```
+
+```text
+expenses.export-approved.v1 failed after 3 attempts
+Recovered EXP-42 in a new run after 4 total export attempts
+Sent 1 approval notification
+```
+
+See the [runnable recovery example](../examples/temporal/approval/recover.go) for the boundary selection and replacement run checks.
+
 ## Share a Queue worker
 
 With the [GoForj Queue Temporal driver](https://github.com/goforj/queue/blob/v0.3.2/docs/temporal.md), register the native workflow and activities in the queue's `Config.Register` callback. Obtain its client with `temporalqueue.Client(q)` and the workflow task queue with `temporalqueue.WorkerRouting(q)`. Pass the borrowed client and `routing.WorkflowTaskQueue` to `temporal.New`. Let the Queue resource shut down its SDK client and workers.

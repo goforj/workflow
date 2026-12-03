@@ -105,7 +105,7 @@ See [Temporal runtime behavior](docs/temporal.md) for run IDs, signals, cancella
 | **Advance** | [Engine.Advance](#engine-advance) · [Engine.Inspect](#engine-inspect) |
 | **Resume** | [Engine.Signal](#engine-signal) · [Engine.Due](#engine-due) |
 | **Operate** | [WithRetry](#with-retry) · [Engine.Cancel](#engine-cancel) |
-| **Temporal operations** | [ListExecutions](#list-executions) · [InspectExecution](#inspect-execution) |
+| **Temporal operations** | [ListExecutions](#list-executions) · [InspectExecution](#inspect-execution) · [ResetFailedExecution](#reset-failed-execution) |
 
 ### Define
 
@@ -291,6 +291,27 @@ func findFailedApproval(ctx context.Context, runs *temporal.Client, taskQueue st
 ```
 
 See the [operator contract](docs/temporal.md#inspect-failed-executions) for pagination, pending attempts, and history limits.
+
+<a name="reset-failed-execution"></a>
+
+#### ResetFailedExecution
+
+After fixing a failed activity, use its scheduling workflow task as the reset boundary. Temporal creates a new run under the same workflow ID and replays the history before that boundary.
+
+```go
+options := temporal.ResetOptions{
+	Namespace:                 client.DefaultNamespace,
+	WorkflowTaskFinishEventID: export.WorkflowTaskCompletedEventID,
+	RequestID:                 rand.Text(),
+	Reason:                    "Expense ledger is available again",
+}
+replacement, err := runs.ResetFailedExecution(ctx, failedRef, options)
+if err != nil {
+	return err
+}
+```
+
+Run `go -C examples/temporal run ./approval -recover` to retry a ledger export while preserving the approval. Review the [reset behavior](docs/temporal.md#recover-a-failed-execution) before using it on other runs.
 
 ## Development
 

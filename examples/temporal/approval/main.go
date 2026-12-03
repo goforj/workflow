@@ -22,9 +22,19 @@ import (
 // main runs the native approval workflow against a Temporal development service.
 func main() {
 	diagnose := flag.Bool("diagnose", false, "find and inspect a failed approval")
+	recoverRun := flag.Bool("recover", false, "repair a sample export and recover the failed run")
 	flag.Parse()
+	if *diagnose && *recoverRun {
+		log.Fatal("choose one of -diagnose or -recover")
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
+	if *recoverRun {
+		if err := recoverApproval(ctx, os.Stdout, endpoint()); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if err := example(ctx, os.Stdout, endpoint(), *diagnose); err != nil {
 		log.Fatal(err)
 	}
@@ -38,12 +48,17 @@ func endpoint() string {
 	return client.DefaultHostPort
 }
 
-// example borrows the same SDK client for worker registration and run operations.
-func example(ctx context.Context, out io.Writer, address string, diagnose bool) error {
-	sdk, err := client.DialContext(ctx, client.Options{
+// dialExample keeps SDK logs out of the example's checked output.
+func dialExample(ctx context.Context, address string) (client.Client, error) {
+	return client.DialContext(ctx, client.Options{
 		HostPort: address,
 		Logger:   temporallog.NewStructuredLogger(slog.New(slog.DiscardHandler)),
 	})
+}
+
+// example borrows the same SDK client for worker registration and run operations.
+func example(ctx context.Context, out io.Writer, address string, diagnose bool) error {
+	sdk, err := dialExample(ctx, address)
 	if err != nil {
 		return err
 	}

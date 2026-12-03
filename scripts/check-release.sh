@@ -53,7 +53,7 @@ EOF_GO
 
 copy_temporal_example() {
 	source_dir="$repo_root/examples/temporal/approval"
-	cp "$source_dir/main.go" "$source_dir/definition.go" "$source_dir/diagnose.go" "$1"
+	cp "$source_dir/main.go" "$source_dir/definition.go" "$source_dir/diagnose.go" "$source_dir/recover.go" "$1"
 }
 
 for composition in core sqlite queue temporal combined; do
