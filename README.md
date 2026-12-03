@@ -63,9 +63,38 @@ func approveExpense(run *workflow.Run, expense Expense) error {
 | --- | --- |
 | `github.com/goforj/workflow` | Run the engine and use the in-memory store for tests. |
 | `github.com/goforj/workflow/driver/sqlite` | Keep runs in a local SQLite file across process restarts. |
-| `github.com/goforj/workflow/adapter/queue` | Use GoForj Queue workers to advance runs. |
+| `github.com/goforj/workflow/adapter/queue` | Use GoForj Queue workers to advance embedded workflows. |
+| `github.com/goforj/workflow/driver/temporal` | Start and control native Temporal workflows. |
 
 Register the same workflow definitions in every process that advances runs. Poll `Due` and call `Advance` for a standalone worker. With the Queue adapter, call `Register` before starting workers and run `DispatchDue` periodically from a scheduler. The due index remains in the workflow store, so the next poll can rediscover work after a missed queue delivery. Run the [Queue worker example](examples/queue/main.go) with `go run ./queue` from `examples`.
+
+## Temporal
+
+Use `workflow.Client` to start, inspect, signal, and cancel runs through either runtime. With the Temporal driver, register native workflow and activity definitions with the SDK worker. The driver borrows the SDK client and routes starts to the supplied task queue. Temporal persists run state and schedules activities and timers.
+
+Run `make test-temporal` to start a disposable service, exercise worker replacement, and run the [native approval example](examples/temporal/approval/main.go). With a development service already listening on port 7233, run the example directly with `go -C examples/temporal run ./approval`.
+
+```go
+native, err := temporal.New(sdk, taskQueue)
+if err != nil {
+	return err
+}
+var runs workflow.Client = native
+expense := Expense{ID: "EXP-42", AmountCents: 8290, Reviewer: "Priya"}
+id := expense.ID + ":approval:" + rand.Text()
+if err := runs.Start(ctx, id, approvalDefinition, expense); err != nil {
+	return err
+}
+if err := runs.Signal(ctx, id, approvalSignal, Decision{Approved: true}); err != nil {
+	return err
+}
+var outcome Outcome
+if err := native.Result(ctx, id, &outcome); err != nil {
+	return err
+}
+```
+
+See [Temporal runtime behavior](docs/temporal.md) for run IDs, signals, cancellation, and sharing a Queue worker.
 
 ## API
 
@@ -228,6 +257,7 @@ fmt.Printf("%s is %s\n", stopped.ID, stopped.Status)
 ```sh
 make test
 make test-race
+make test-temporal
 make vet
 make generate
 make check-generated

@@ -34,19 +34,21 @@ func generate(root string, check bool) error {
 	if err != nil {
 		return err
 	}
-	operations, err := os.ReadFile(root + "/examples/operations/main.go")
-	if err != nil {
-		return err
-	}
-	operationRegions, err := snippets(operations)
-	if err != nil {
-		return err
-	}
-	for name, body := range operationRegions {
-		if _, exists := regions[name]; exists {
-			return fmt.Errorf("duplicate example region %q", name)
+	for _, name := range []string{"/examples/operations/main.go", "/examples/temporal/approval/main.go"} {
+		source, err := os.ReadFile(root + name)
+		if err != nil {
+			return err
 		}
-		regions[name] = body
+		additionalRegions, err := snippets(source)
+		if err != nil {
+			return err
+		}
+		for name, body := range additionalRegions {
+			if _, exists := regions[name]; exists {
+				return fmt.Errorf("duplicate example region %q", name)
+			}
+			regions[name] = body
+		}
 	}
 	exampleSource, err := parser.ParseFile(token.NewFileSet(), example, program, parser.ParseComments)
 	if err != nil {

@@ -1,6 +1,9 @@
 # classification module-directory
 published .
 published driver/sqlite
+published driver/temporal
 published adapter/queue
 tooling docs
 tooling examples
+tooling examples/temporal
+integration integration/temporalqueue

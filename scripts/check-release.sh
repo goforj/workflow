@@ -51,7 +51,7 @@ func main() {
 }
 EOF_GO
 
-for composition in core sqlite queue combined; do
+for composition in core sqlite queue temporal combined; do
 	mkdir "$target/$composition"
 	cd "$target/$composition"
 	go mod init "example.com/workflow-release-check/$composition"
@@ -69,12 +69,18 @@ for composition in core sqlite queue combined; do
 			go mod edit -require="github.com/goforj/workflow/adapter/queue@$version"
 			cp "$repo_root/examples/queue/main.go" main.go
 			;;
+		temporal)
+			go mod edit -require="github.com/goforj/workflow/driver/temporal@$version"
+			cp "$repo_root/examples/temporal/approval/main.go" "$repo_root/examples/temporal/approval/definition.go" .
+			;;
 		combined)
 			go mod edit -require="github.com/goforj/workflow/driver/sqlite@$version" \
-				-require="github.com/goforj/workflow/adapter/queue@$version"
-			mkdir approval queue
+				-require="github.com/goforj/workflow/adapter/queue@$version" \
+				-require="github.com/goforj/workflow/driver/temporal@$version"
+			mkdir approval queue temporal
 			cp "$repo_root/examples/approval/main.go" approval/main.go
 			cp "$repo_root/examples/queue/main.go" queue/main.go
+			cp "$repo_root/examples/temporal/approval/main.go" "$repo_root/examples/temporal/approval/definition.go" temporal/
 			;;
 	esac
 	go mod tidy
@@ -89,12 +95,22 @@ for composition in core sqlite queue combined; do
 	case "$composition" in
 		queue|combined) verify_module github.com/goforj/workflow/adapter/queue ;;
 	esac
+	case "$composition" in
+		temporal|combined) verify_module github.com/goforj/workflow/driver/temporal ;;
+	esac
 	go mod verify
-	if [ "$composition" = combined ]; then
-		go run ./approval
-		go run ./queue
-	else
-		go run .
-	fi
+	case "$composition" in
+		temporal)
+			go build ./...
+			;;
+		combined)
+			go build ./...
+			go run ./approval
+			go run ./queue
+			;;
+		*)
+			go run .
+			;;
+	esac
 	printf '%s consumer passed\n' "$composition"
 done

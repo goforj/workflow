@@ -5,13 +5,14 @@ Run the checks from the repository root.
 ```sh
 make modules-check check-format check-tidy check-generated
 make test-race vet test-integration test-coverage
+make test-temporal
 ```
 
-`test-coverage` measures unit statements across the three runtime modules and requires 100%. The SQLite subprocess recovery and reopen tests run separately through `make test-integration`. The example runner executes each program and compares its output with the program's `Output` comment.
+`test-coverage` measures unit statements across the four runtime modules and requires 100%. The SQLite subprocess recovery and reopen tests run separately through `make test-integration`. The Temporal target starts one pinned Docker service for the approval example, process recovery, and the Queue worker interoperability test. The Queue interoperability module requires Go 1.27 because it tests Queue v0.3.2. The example runner executes each program and compares its output with the program's `Output` comment.
 
 ## Release modules
 
-`scripts/module-manifest.txt` lists the root, SQLite store, and Queue adapter as independently versioned modules. The documentation and examples modules are repository tooling.
+`scripts/module-manifest.txt` lists the root, SQLite store, Queue adapter, and Temporal driver as independently versioned modules. Documentation, examples, and interoperability tests are repository tooling.
 
 Plan the tags for a reviewed release. Check that the driver and adapter require the proposed root version before tagging. Publish the root tag and verify it resolves before publishing the nested tags.
 
@@ -26,6 +27,6 @@ GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org \
   make release-check VERSION=v0.1.0
 ```
 
-The release check runs the core alone, each optional module independently, and both optional modules together. It verifies selected Workflow versions and rejects replacements. A local candidate proxy can exercise the same consumer check before publication when its results are reported as candidate evidence.
+The release check runs the core alone, each optional module independently, and all optional modules together. It verifies selected Workflow versions and rejects replacements. The clean consumers compile the Temporal approval program, and the real-service check runs it. A local candidate proxy can exercise the same consumer check before publication when its results are reported as candidate evidence.
 
 The CI workflow checks the minimum and current Go lines. A push to the GoForj repository uses Codecov OIDC to upload the current unit profile. Verify the upload and GitHub checks for the release commit before publishing release notes.

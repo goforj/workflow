@@ -1,10 +1,10 @@
 .DEFAULT_GOAL := help
 export GOWORK := off
 
-MODULES := $(shell awk 'NF == 2 && $$1 !~ /^\#/ { print $$2 }' scripts/module-manifest.txt)
+MODULES := $(shell awk '$$1 == "published" || $$1 == "tooling" { print $$2 }' scripts/module-manifest.txt)
 PUBLISHED := $(shell awk '$$1 == "published" { print $$2 }' scripts/module-manifest.txt)
 
-.PHONY: help test test-race test-integration test-coverage vet tidy check-tidy check-format modules-check generate check-generated release-plan release-check
+.PHONY: help test test-race test-integration test-temporal test-coverage vet tidy check-tidy check-format modules-check generate check-generated release-plan release-check
 
 help: ## Show available commands.
 	@awk 'BEGIN {FS = ":.*## "} /^[a-z-]+:.*## / {printf "  %-18s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -18,6 +18,9 @@ test-race: ## Run all tests and examples with the race detector.
 test-integration: ## Run the SQLite process-recovery and real Queue worker tests.
 	go -C driver/sqlite test -count=1 -run '^TestSQLite(RecoversProcessExit|RetryAcrossReopen)$$' ./...
 	go -C adapter/queue test -count=1 -run TestAdapterAdvancesAndResumes ./...
+
+test-temporal: ## Run the native approval example and worker recovery against real Temporal.
+	@scripts/test-temporal.sh
 
 test-coverage: ## Require exact unit coverage across all runtime modules.
 	@mkdir -p coverage

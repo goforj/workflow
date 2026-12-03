@@ -50,6 +50,8 @@ const (
 	Running Status = "running"
 	// Waiting identifies a run parked until a deadline or signal.
 	Waiting Status = "waiting"
+	// Paused identifies a run suspended by a backend operator.
+	Paused Status = "paused"
 	// Completed identifies a run whose function returned successfully.
 	Completed Status = "completed"
 	// Failed identifies a run whose function returned an error or panicked.
