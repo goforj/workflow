@@ -23,15 +23,15 @@ func (r *Run) ID() string { return r.id }
 
 // Do runs a side effect inside a named checkpoint. Use the run ID and step name
 // as the external idempotency key if the effect can outlive a failed checkpoint.
-func (r *Run) Do(name string, work func(context.Context) error) error {
+func (r *Run) Do(name string, work func(context.Context) error, options ...StepOption) error {
 	return r.step(name, "action", func(ctx context.Context) (json.RawMessage, error) {
 		return nil, work(ctx)
-	}, nil)
+	}, nil, options)
 }
 
 // Step saves a typed result so later advances can reuse it. The result must
 // survive a JSON round trip. A crash before checkpointing may repeat the work.
-func Step[T any](r *Run, name string, work func(context.Context) (T, error)) (T, error) {
+func Step[T any](r *Run, name string, work func(context.Context) (T, error), options ...StepOption) (T, error) {
 	var value T
 	err := r.step(name, "result", func(ctx context.Context) (json.RawMessage, error) {
 		result, err := work(ctx)
@@ -44,7 +44,7 @@ func Step[T any](r *Run, name string, work func(context.Context) (T, error)) (T,
 			return ErrState
 		}
 		return nil
-	})
+	}, options)
 	return value, err
 }
 
@@ -68,17 +68,21 @@ func Wait[T any](r *Run, name string, timeout time.Duration) (value T, received 
 	return value, true, nil
 }
 
-// step shares checkpoint handling between side effects and typed results.
-func (r *Run) step(name, kind string, work func(context.Context) (json.RawMessage, error), decode func(json.RawMessage) error) error {
+// step shares checkpoint and scheduled retry handling between actions and results.
+func (r *Run) step(name, kind string, work func(context.Context) (json.RawMessage, error), decode func(json.RawMessage) error, options []StepOption) error {
 	state, err := r.operation(name, kind)
 	if err != nil {
 		return err
 	}
 	entry, exists := state.History[name]
-	if !exists {
-		raw, err := work(r.ctx)
+	if !exists || entry.Retry != nil {
+		retry, err := r.stepRetry(name, entry, options)
 		if err != nil {
 			return err
+		}
+		raw, err := work(r.ctx)
+		if err != nil {
+			return r.retryStep(name, kind, retry, err)
 		}
 		entry = historyEntry{Kind: kind, Value: raw}
 		if err := r.checkpoint(name, entry); err != nil {
@@ -177,6 +181,9 @@ func (r *Run) checkpoint(name string, entry historyEntry) error {
 			state.History = make(map[string]historyEntry)
 		}
 		state.History[name] = entry
+		if entry.Retry != nil {
+			state.Version = retryStateVersion
+		}
 	})
 	if err != nil {
 		r.storeErr = err

@@ -216,3 +216,60 @@ func TestSQLiteMalformedDueRows(t *testing.T) {
 		t.Fatal("null run ID did not surface a read error")
 	}
 }
+
+// TestSQLiteOpenPaths verifies invalid DSNs and a relative path without a working directory.
+func TestSQLiteOpenPaths(t *testing.T) {
+	if _, err := openDatabase(t.Context(), "file:expenses.db?invalid=%"); err == nil {
+		t.Fatal("invalid DSN was accepted")
+	}
+
+	cwd := filepath.Join(t.TempDir(), "deleted")
+	require(t, os.Mkdir(cwd, 0o700), nil)
+	t.Chdir(cwd)
+	if err := os.Remove(cwd); err != nil {
+		t.Skipf("platform prohibits removing the current directory: %v", err)
+	}
+	if _, err := Open(t.Context(), "expenses.db"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("relative path in deleted directory = %v", err)
+	}
+}
+
+// TestSQLiteRetryAcrossReopen proves a reopened store retains the failed
+// attempt and its backoff deadline.
+func TestSQLiteRetryAcrossReopen(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "retry.db")
+	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	calls := 0
+	handle := func(r *workflow.Run, _ int) error {
+		return r.Do("export", func(context.Context) error {
+			calls++
+			return errors.New("provider unavailable")
+		}, workflow.WithRetry(2, time.Hour))
+	}
+	first, err := Open(t.Context(), path)
+	require(t, err, nil)
+	engine, err := workflow.New(first, workflow.Config{Clock: func() time.Time { return now }})
+	require(t, err, nil)
+	require(t, workflow.Register(engine, "invoice.v1", handle), nil)
+	require(t, engine.Start(t.Context(), "invoice-42", "invoice.v1", 0), nil)
+	require(t, engine.Advance(t.Context(), "invoice-42"), nil)
+	require(t, first.Close(), nil)
+
+	second, err := Open(t.Context(), path)
+	require(t, err, nil)
+	defer second.Close()
+	engine, err = workflow.New(second, workflow.Config{Clock: func() time.Time { return now }})
+	require(t, err, nil)
+	require(t, workflow.Register(engine, "invoice.v1", handle), nil)
+	require(t, engine.Advance(t.Context(), "invoice-42"), nil)
+	if calls != 1 {
+		t.Fatalf("early delivery repeated the failed call: %d", calls)
+	}
+	now = now.Add(time.Hour)
+	require(t, engine.Advance(t.Context(), "invoice-42"), nil)
+	state, err := engine.Inspect(t.Context(), "invoice-42")
+	require(t, err, nil)
+	if state.Status != workflow.Failed || state.Failure != "step attempts exhausted" || calls != 2 {
+		t.Fatalf("different retry budget after reopening: %+v, %d calls", state, calls)
+	}
+}

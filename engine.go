@@ -12,10 +12,11 @@ import (
 )
 
 const (
-	stateVersion = 1
-	maxNameBytes = 128
-	maxValueSize = 16 << 10
-	maxEntries   = 128
+	stateVersion      = 1
+	retryStateVersion = 2
+	maxNameBytes      = 128
+	maxValueSize      = 16 << 10
+	maxEntries        = 128
 )
 
 var (
@@ -53,6 +54,8 @@ const (
 	Completed Status = "completed"
 	// Failed identifies a run whose function returned an error or panicked.
 	Failed Status = "failed"
+	// Canceled identifies a run stopped by its caller.
+	Canceled Status = "canceled"
 )
 
 // Snapshot describes a run without exposing inputs or recorded step values.
@@ -108,6 +111,7 @@ type historyEntry struct {
 	Value    json.RawMessage `json:"value,omitempty"`
 	Deadline time.Time       `json:"deadline,omitempty"`
 	Resolved bool            `json:"resolved,omitempty"`
+	Retry    *stepRetry      `json:"retry,omitempty"`
 }
 
 type suspension struct {
@@ -218,7 +222,7 @@ func (e *Engine) Signal(ctx context.Context, id, name string, input any) error {
 			}
 			return false, nil
 		}
-		if state.Status == Completed || state.Status == Failed {
+		if state.Status == Completed || state.Status == Failed || state.Status == Canceled {
 			return false, ErrClosed
 		}
 		if len(state.Signals) >= maxEntries {
@@ -236,6 +240,25 @@ func (e *Engine) Signal(ctx context.Context, id, name string, input any) error {
 	})
 }
 
+// Cancel stops an unfinished run and revokes any current worker claim. A step
+// already executing may finish its external work, but it cannot commit progress.
+func (e *Engine) Cancel(ctx context.Context, id string) error {
+	return e.change(ctx, id, func(record *Record, state *runState) (bool, error) {
+		switch state.Status {
+		case Canceled:
+			return false, nil
+		case Completed, Failed:
+			return false, ErrClosed
+		}
+		state.Version = retryStateVersion
+		state.Status = Canceled
+		state.Claim = 0
+		state.Wait = suspension{}
+		record.DueAt = time.Time{}
+		return true, nil
+	})
+}
+
 // Retry makes a failed run eligible for another attempt with the same checkpoints.
 func (e *Engine) Retry(ctx context.Context, id string) error {
 	return e.change(ctx, id, func(record *Record, state *runState) (bool, error) {
@@ -244,6 +267,11 @@ func (e *Engine) Retry(ctx context.Context, id string) error {
 		}
 		state.Status = Pending
 		state.Failure = ""
+		for name, entry := range state.History {
+			if entry.Retry != nil {
+				delete(state.History, name)
+			}
+		}
 		record.DueAt = e.now().UTC()
 		return true, nil
 	})
@@ -317,6 +345,8 @@ func invoke(handle definition, run *Run, input json.RawMessage) (failure string)
 		return ""
 	case errors.Is(err, errSuspended):
 		return ""
+	case errors.Is(err, ErrAttemptsExhausted):
+		return "step attempts exhausted"
 	default:
 		return "workflow returned an error"
 	}
@@ -336,7 +366,7 @@ func (e *Engine) load(ctx context.Context, id string) (Record, runState, error) 
 		return Record{}, runState{}, err
 	}
 	var state runState
-	if err := json.Unmarshal(record.State, &state); err != nil || state.Version != stateVersion {
+	if err := json.Unmarshal(record.State, &state); err != nil || state.Version < stateVersion || state.Version > retryStateVersion {
 		return Record{}, runState{}, ErrState
 	}
 	return record, state, nil

@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/goforj/workflow"
-	_ "modernc.org/sqlite"
+	"modernc.org/sqlite"
 )
 
 const schema = `
@@ -43,10 +43,10 @@ func Open(ctx context.Context, filename string) (*Store, error) {
 		return nil, workflow.ErrInvalid
 	}
 	path, err := filepath.Abs(filename)
-	if err != nil {
-		return nil, err
+	if err == nil {
+		err = createPrivateFile(path)
 	}
-	if err := createPrivateFile(path); err != nil {
+	if err != nil {
 		return nil, err
 	}
 
@@ -59,10 +59,16 @@ func Open(ctx context.Context, filename string) (*Store, error) {
 			"synchronous(FULL)",
 		}}.Encode(),
 	}
-	db, err := sql.Open("sqlite", location.String())
+	return openDatabase(ctx, location.String())
+}
+
+// openDatabase validates the DSN before creating the pool that owns the SQLite connection.
+func openDatabase(ctx context.Context, dsn string) (*Store, error) {
+	connector, err := sqlite.NewConnector(dsn)
 	if err != nil {
 		return nil, err
 	}
+	db := sql.OpenDB(connector)
 	db.SetMaxOpenConns(1)
 	if _, err := db.ExecContext(ctx, schema); err != nil {
 		return nil, errors.Join(err, db.Close())

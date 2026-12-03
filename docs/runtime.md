@@ -4,7 +4,7 @@
 
 Workflow invokes a registered function from the top on every advance. Put external reads and writes inside named `Run.Do` or `Step` calls. Branch on the run input or a recorded result. Keep a name unique within a run, including names produced in loops. Return errors from workflow operations to the engine so it can park the run or record the failure. Represent business decisions as typed results so replay takes the same branch.
 
-Use durable step names in code changes. Renaming a step gives it a new checkpoint identity. Keep recorded result types compatible with previously stored JSON. Register a new definition name for incompatible changes and keep the previous definition available until its runs finish.
+Use durable step names in code changes. Renaming a step gives it a new checkpoint identity. Keep recorded result types compatible with previously stored JSON. Register a new definition name for incompatible changes and keep the previous definition available until its runs finish. Deploy retry-aware workers before using scheduled step retries or cancellation. Those operations can write version 2 state, which older workers cannot read.
 
 If a worker exits after an external side effect but before saving the checkpoint, the next worker can call the step again. Use the run ID and step name as an idempotency key at the service performing the side effect. Record only the values the workflow needs to branch later.
 
@@ -14,7 +14,11 @@ The store atomically commits the next deadline and run state. A parked timer kee
 
 The Queue adapter submits due run IDs. Schedule periodic scans even if another caller dispatches after sending a signal. Multiple scans can submit the same ID, so a worker claims the stored record before running it. A claimed run is due again after its lease expires. The store rejects stale worker writes after a new claim. If a worker cannot find a definition, the run becomes due again when that claim expires. Other runs can advance while the registration is fixed. Set the lease long enough for one advance, and pass the supplied context through to I/O.
 
-Inspect a failed run with `Engine.Inspect`. `Engine.Retry` makes it due while keeping its completed checkpoints. The failure status records a category, and application logs own the error details.
+Use `WithRetry` on a step to record failures and park the run until its backoff expires. Attempts count the initial call. If a worker exits before committing the failed attempt, the failure cannot consume the saved attempt budget. A worker shutdown also leaves that budget available for recovery.
+
+Inspect a failed run with `Engine.Inspect`. `Engine.Retry` resets the unsuccessful step's attempt budget and keeps completed checkpoints. The failure status records a category, and application logs own the error details.
+
+Use `Engine.Cancel` to clear a pending wake-up and revoke the worker's claim. Repeating cancellation is safe. An external call already in progress can still complete. The canceled worker cannot commit its result or begin another step.
 
 ## Storage
 

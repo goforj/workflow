@@ -11,10 +11,25 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        go-version: ['1.26.0', stable]
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version: '1.26.0'
+          go-version: ${{ matrix.go-version }}
           cache-dependency-path: '**/go.sum'
-      - run: make modules-check check-generated vet test-race test-integration test-coverage
+      - run: make modules-check check-format check-tidy check-generated vet test-race test-integration test-coverage
+      - name: Upload unit coverage
+        if: github.event_name == 'push' && github.repository_owner == 'goforj' && matrix.go-version == 'stable'
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          use_oidc: true
+          disable_search: true
+          files: coverage/combined.out
+          flags: unit
+          fail_ci_if_error: true
