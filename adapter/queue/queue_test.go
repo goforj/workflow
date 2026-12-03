@@ -48,6 +48,38 @@ func TestAdapterAdvancesAndResumes(t *testing.T) {
 	require(t, err, workflow.ErrInvalid)
 }
 
+// TestAdapterWakesInbox verifies inbox messages become due through normal queue dispatch.
+func TestAdapterWakesInbox(t *testing.T) {
+	ctx := t.Context()
+	engine, err := workflow.New(workflow.NewMemoryStore(), workflow.Config{})
+	require(t, err, nil)
+	const replies = workflow.Inbox[int]("replies")
+	require(t, workflow.RegisterResult(engine, "review.v1", func(run *workflow.Run, _ int) (int, error) {
+		return replies.Next(run, "review score")
+	}), nil)
+	transport, err := queue.NewSync()
+	require(t, err, nil)
+	adapter, err := New(engine, transport, "review:advance")
+	require(t, err, nil)
+	adapter.Register()
+	require(t, transport.StartWorkers(ctx), nil)
+	t.Cleanup(func() { require(t, transport.Shutdown(context.WithoutCancel(ctx)), nil) })
+	require(t, engine.Start(ctx, "run", "review.v1", 0), nil)
+	require(t, adapter.DispatchDue(ctx, 1), nil)
+	state, err := engine.Inspect(ctx, "run")
+	require(t, err, nil)
+	if state.Status != workflow.Waiting || !state.DueAt.IsZero() {
+		t.Fatalf("inbox did not park: %+v", state)
+	}
+	require(t, replies.Send(ctx, engine, "run", "reply-1", 42), nil)
+	require(t, adapter.DispatchDue(ctx, 1), nil)
+	var result int
+	require(t, engine.Result(ctx, "run", &result), nil)
+	if result != 42 {
+		t.Fatalf("queue worker received %d, want 42", result)
+	}
+}
+
 // TestInvalidQueuePayloads proves an incompatible wire payload cannot advance a run.
 func TestInvalidQueuePayloads(t *testing.T) {
 	ctx := t.Context()

@@ -16,18 +16,21 @@ func (e *Engine) Purge(ctx context.Context, id string) error {
 		if state.Purged {
 			return false, nil
 		}
-		switch state.Status {
-		case Completed, Failed, Canceled:
-		default:
+		if !terminal(state.Status) {
 			return false, ErrClosed
 		}
-		*state = runState{
-			Version:    extendedStateVersion,
-			Definition: state.Definition,
-			Status:     state.Status,
-			Failure:    state.Failure,
-			Purged:     true,
-		}
+		purgeState(state)
 		return true, nil
 	})
+}
+
+// purgeState retains terminal metadata and drops values and inboxes.
+func purgeState(state *runState) {
+	*state = runState{
+		Version:    max(state.Version, extendedStateVersion),
+		Definition: state.Definition,
+		Status:     state.Status,
+		Failure:    state.Failure,
+		Purged:     true,
+	}
 }

@@ -36,11 +36,13 @@ func generate(root string, check bool) error {
 	}
 	for _, name := range []string{
 		"/examples/approval/main.go",
+		"/examples/inbox/main.go",
 		"/examples/operations/main.go",
 		"/examples/temporal/approval/main.go",
 		"/examples/temporal/approval/diagnose.go",
 		"/examples/temporal/approval/recover.go",
 		"/workflowtest/harness_test.go",
+		"/workflowtest/starts_test.go",
 	} {
 		source, err := os.ReadFile(root + name)
 		if err != nil {

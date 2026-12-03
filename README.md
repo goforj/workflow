@@ -172,10 +172,11 @@ See [Temporal runtime behavior](docs/temporal.md) for run IDs, signals, cancella
 | **Define** | [Run.Do](#run-do) · [Wait](#wait) |
 | **Start** | [Register](#register) · [RegisterResult](#register-result) · [Engine.Start](#engine-start) |
 | **Advance** | [Engine.Advance](#engine-advance) · [Engine.Inspect](#engine-inspect) |
-| **Resume** | [Signal.Send](#signal-send) · [Signal.Await](#signal-await) · [Engine.Signal](#engine-signal) · [Engine.Due](#engine-due) |
+| **Resume** | [Signal.Send](#signal-send) · [Signal.Await](#signal-await) · [Inbox.Send](#inbox-send) · [Inbox.Next](#inbox-next) · [Engine.Signal](#engine-signal) · [Engine.Due](#engine-due) |
 | **Read output** | [Engine.Result](#engine-result) |
 | **Step policy** | [WithRetry](#with-retry) · [WithTimeout](#with-timeout) · [Permanent](#permanent) · [CurrentStep](#current-step) |
-| **Operate** | [Engine.ListRuns](#engine-list-runs) · [Engine.InspectRun](#engine-inspect-run) · [Engine.Retry](#engine-retry) · [Engine.Cancel](#engine-cancel) · [Engine.Purge](#engine-purge) |
+| **Operate** | [Engine.ListRuns](#engine-list-runs) · [Engine.InspectRun](#engine-inspect-run) · [Engine.Retry](#engine-retry) · [Engine.Cancel](#engine-cancel) · [Engine.Purge](#engine-purge) · [Engine.Prune](#engine-prune) · [Engine.SetObserver](#engine-set-observer) |
+| **Test** | [StartRecorder.Start](#start-recorder) · [StartRecorder.Starts](#start-recorder) |
 | **Temporal operations** | [ListExecutions](#list-executions) · [InspectExecution](#inspect-execution) · [ResetFailedExecution](#reset-failed-execution) |
 
 ### Define
@@ -268,6 +269,36 @@ fmt.Printf("EXP-42 is %s for %s\n", state.Status, state.WaitingFor)
 #### Signal.Send · Signal.Await
 
 The quick start declares `approval` as a `Signal[Decision]`. The approval endpoint calls `approval.Send(ctx, engine, id, decision)` and the workflow calls `approval.Await(run)`, so both use the same payload type. Use `approval.Wait(run, timeout)` when a deadline should decide the outcome.
+
+<a name="inbox-send"></a><a name="inbox-next"></a>
+
+#### Inbox.Send · Inbox.Next
+
+Use an inbox when the same run needs several messages, such as two votes. The program declares `votes` as `workflow.Inbox[Vote]("expense votes")`. Name each read checkpoint so replay reuses the same vote. Run `go -C examples run ./inbox` to see the run park between votes. [Inbox program](examples/inbox/main.go)
+
+```go
+func collectVotes(run *workflow.Run, _ string) ([]Vote, error) {
+	first, err := votes.Next(run, "first vote")
+	if err != nil {
+		return nil, err
+	}
+	second, err := votes.Next(run, "second vote")
+	if err != nil {
+		return nil, err
+	}
+	return []Vote{first, second}, nil
+}
+
+```
+
+From the webhook handler, send to the same inbox with the provider's event ID.
+
+```go
+// The webhook's event ID makes redelivery safe even after the worker reads the vote.
+if err := votes.Send(ctx, engine, id, "vote-732", Vote{Reviewer: "Alex", Decision: "approved"}); err != nil {
+	return err
+}
+```
 
 <a name="engine-signal"></a><a name="engine-due"></a>
 
@@ -417,6 +448,36 @@ fmt.Printf("Purged workflow data for %s\n", failed.Run.ID)
 // Purged workflow data for INV-1042
 ```
 
+<a name="engine-prune"></a>
+
+#### Engine.Prune
+
+Run a bounded cleanup from your scheduler. This batch purges up to 100 runs that finished at least 24 hours ago. IDs and final statuses remain visible.
+
+```go
+count, err := engine.Prune(ctx, now.Add(-24*time.Hour), 100)
+if err != nil {
+	return err
+}
+fmt.Printf("Pruned workflow data from %d run\n", count)
+// Pruned workflow data from 1 run
+```
+
+<a name="engine-set-observer"></a>
+
+#### Engine.SetObserver
+
+Send committed lifecycle transitions to your application's logger or telemetry. This observer records when an operator schedules a failed run for retry.
+
+```go
+engine.SetObserver(func(_ context.Context, event workflow.Event) {
+	if event.Previous == workflow.Failed && event.Run.Status == workflow.Pending {
+		fmt.Printf("Retry scheduled for %s\n", event.Run.ID)
+		// Retry scheduled for INV-1042
+	}
+})
+```
+
 ### Temporal operations
 
 <a name="list-executions"></a><a name="inspect-execution"></a>
@@ -492,6 +553,26 @@ var result string
 approved.Result(&result)
 if result != "approved" {
 	t.Fatalf("result = %q", result)
+}
+```
+
+<a name="start-recorder"></a>
+
+### Record starts in application tests
+
+Inject a `workflowtest.StartRecorder` when you want to verify that application code submits a workflow. It records the request and leaves execution to tests that use the harness.
+
+```go
+var recorder workflowtest.StartRecorder
+var client workflow.Client = &recorder
+input := map[string]int{"expense": 42}
+if err := client.Start(ctx, "EXP-42", "approval.v1", input); err != nil {
+	t.Fatal(err)
+}
+input["expense"] = 99
+calls := recorder.Starts()
+if len(calls) != 1 || calls[0].ID != "EXP-42" || calls[0].Definition != "approval.v1" || string(calls[0].Input) != `{"expense":42}` {
+	t.Fatalf("recorded calls = %+v", calls)
 }
 ```
 

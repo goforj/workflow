@@ -58,10 +58,11 @@ See [Temporal runtime behavior](docs/temporal.md) for run IDs, signals, cancella
 | **Define** | [Run.Do](#run-do) · [Wait](#wait) |
 | **Start** | [Register](#register) · [RegisterResult](#register-result) · [Engine.Start](#engine-start) |
 | **Advance** | [Engine.Advance](#engine-advance) · [Engine.Inspect](#engine-inspect) |
-| **Resume** | [Signal.Send](#signal-send) · [Signal.Await](#signal-await) · [Engine.Signal](#engine-signal) · [Engine.Due](#engine-due) |
+| **Resume** | [Signal.Send](#signal-send) · [Signal.Await](#signal-await) · [Inbox.Send](#inbox-send) · [Inbox.Next](#inbox-next) · [Engine.Signal](#engine-signal) · [Engine.Due](#engine-due) |
 | **Read output** | [Engine.Result](#engine-result) |
 | **Step policy** | [WithRetry](#with-retry) · [WithTimeout](#with-timeout) · [Permanent](#permanent) · [CurrentStep](#current-step) |
-| **Operate** | [Engine.ListRuns](#engine-list-runs) · [Engine.InspectRun](#engine-inspect-run) · [Engine.Retry](#engine-retry) · [Engine.Cancel](#engine-cancel) · [Engine.Purge](#engine-purge) |
+| **Operate** | [Engine.ListRuns](#engine-list-runs) · [Engine.InspectRun](#engine-inspect-run) · [Engine.Retry](#engine-retry) · [Engine.Cancel](#engine-cancel) · [Engine.Purge](#engine-purge) · [Engine.Prune](#engine-prune) · [Engine.SetObserver](#engine-set-observer) |
+| **Test** | [StartRecorder.Start](#start-recorder) · [StartRecorder.Starts](#start-recorder) |
 | **Temporal operations** | [ListExecutions](#list-executions) · [InspectExecution](#inspect-execution) · [ResetFailedExecution](#reset-failed-execution) |
 
 ### Define
@@ -107,6 +108,22 @@ Advance the run until it completes or parks. Inspect the stored state to see wha
 #### Signal.Send · Signal.Await
 
 The quick start declares `approval` as a `Signal[Decision]`. The approval endpoint calls `approval.Send(ctx, engine, id, decision)` and the workflow calls `approval.Await(run)`, so both use the same payload type. Use `approval.Wait(run, timeout)` when a deadline should decide the outcome.
+
+<a name="inbox-send"></a><a name="inbox-next"></a>
+
+#### Inbox.Send · Inbox.Next
+
+Use an inbox when the same run needs several messages, such as two votes. The program declares `votes` as `workflow.Inbox[Vote]("expense votes")`. Name each read checkpoint so replay reuses the same vote. Run `go -C examples run ./inbox` to see the run park between votes. [Inbox program](examples/inbox/main.go)
+
+```go
+{{ snippet "inbox-read" "Next" }}
+```
+
+From the webhook handler, send to the same inbox with the provider's event ID.
+
+```go
+{{ snippet "inbox-send" "Send" }}
+```
 
 <a name="engine-signal"></a><a name="engine-due"></a>
 
@@ -184,6 +201,26 @@ Purge payloads and checkpoints after a run finishes. Its ID stays reserved and i
 {{ snippet "purge-run" "Purge" }}
 ```
 
+<a name="engine-prune"></a>
+
+#### Engine.Prune
+
+Run a bounded cleanup from your scheduler. This batch purges up to 100 runs that finished at least 24 hours ago. IDs and final statuses remain visible.
+
+```go
+{{ snippet "prune-runs" "Prune" }}
+```
+
+<a name="engine-set-observer"></a>
+
+#### Engine.SetObserver
+
+Send committed lifecycle transitions to your application's logger or telemetry. This observer records when an operator schedules a failed run for retry.
+
+```go
+{{ snippet "observe-runs" "SetObserver" }}
+```
+
 ### Temporal operations
 
 <a name="list-executions"></a><a name="inspect-execution"></a>
@@ -216,6 +253,16 @@ Create a harness with `workflowtest.New(t)` and register your definitions on `h.
 
 ```go
 {{ snippet "workflow-test" "Start" "RequireStatus" "Signal" "Advance" "Result" }}
+```
+
+<a name="start-recorder"></a>
+
+### Record starts in application tests
+
+Inject a `workflowtest.StartRecorder` when you want to verify that application code submits a workflow. It records the request and leaves execution to tests that use the harness.
+
+```go
+{{ snippet "record-starts" "Start" "Starts" }}
 ```
 
 ## Development

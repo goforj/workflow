@@ -8,7 +8,9 @@ make test-race vet test-integration test-coverage
 make test-temporal
 ```
 
-`test-coverage` measures unit statements across the four runtime modules and requires 100%. The SQLite subprocess recovery and reopen tests run separately through `make test-integration`. The Temporal target starts one pinned Docker service for the approval example, process recovery, and the Queue worker interoperability test. The Queue interoperability module requires Go 1.27 because it tests Queue v0.3.2. The example runner executes each program and compares its output with the program's `Output` comment.
+`test-coverage` measures unit statements across the four runtime modules and requires 100%. `test-integration` exercises SQLite subprocess recovery, inbox and retention recovery after reopening, and Queue delivery. The Temporal target starts one pinned Docker service for the approval example, process recovery, and the Queue worker interoperability test. The Queue interoperability module requires Go 1.27 because it tests Queue v0.3.2. The example runner executes each program and compares its output with the program's `Output` comment.
+
+Call `workflowtest.CheckStore(t.Context(), store)` with an empty disposable instance when implementing a new store. The memory and SQLite suites both use that check for state ownership, compare-and-swap writes, and wake-up ordering.
 
 ## Release modules
 

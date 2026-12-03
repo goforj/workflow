@@ -19,6 +19,8 @@ const (
 	CheckpointTimer CheckpointKind = "timer"
 	// CheckpointSignal records a wait from Wait.
 	CheckpointSignal CheckpointKind = "signal"
+	// CheckpointInbox records a receive from Inbox.Next.
+	CheckpointInbox CheckpointKind = "inbox"
 )
 
 // CheckpointStatus describes the state of a saved operation.
@@ -98,7 +100,7 @@ func summarizeCheckpoint(name string, entry historyEntry) (CheckpointSummary, er
 				summary.Status = CheckpointExhausted
 			}
 		}
-	case CheckpointTimer, CheckpointSignal:
+	case CheckpointTimer, CheckpointSignal, CheckpointInbox:
 		summary.Deadline = entry.Deadline
 		switch {
 		case !entry.Resolved:

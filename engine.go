@@ -15,6 +15,7 @@ const (
 	stateVersion         = 1
 	retryStateVersion    = 2
 	extendedStateVersion = 3
+	inboxStateVersion    = 4
 	maxNameBytes         = 128
 	maxValueSize         = 16 << 10
 	maxEntries           = 128
@@ -89,6 +90,7 @@ type Engine struct {
 
 	mu          sync.RWMutex
 	definitions map[string]definition
+	observer    Observer
 }
 
 type definition func(*Run, json.RawMessage) (json.RawMessage, error)
@@ -105,6 +107,7 @@ type runState struct {
 	Purged     bool                    `json:"purged,omitempty"`
 	History    map[string]historyEntry `json:"history,omitempty"`
 	Signals    map[string]signal       `json:"signals,omitempty"`
+	Inboxes    map[string]inboxState   `json:"inboxes,omitempty"`
 }
 
 type signal struct {
@@ -118,12 +121,15 @@ type historyEntry struct {
 	Deadline time.Time       `json:"deadline,omitempty"`
 	Resolved bool            `json:"resolved,omitempty"`
 	Retry    *stepRetry      `json:"retry,omitempty"`
+	Inbox    string          `json:"inbox,omitempty"`
+	Position int             `json:"position,omitempty"`
 }
 
 type suspension struct {
 	Name     string    `json:"name,omitempty"`
 	Deadline time.Time `json:"deadline,omitempty"`
 	Signal   bool      `json:"signal,omitempty"`
+	Inbox    string    `json:"inbox,omitempty"`
 }
 
 // New constructs an engine around the caller-owned store.
@@ -187,9 +193,13 @@ func (e *Engine) Start(ctx context.Context, id, name string, input any) error {
 	}
 	record := Record{ID: id, DueAt: e.now().UTC()}
 	state := runState{Version: stateVersion, Definition: name, Input: value, Status: Pending}
-	created, err := e.persist(ctx, record, state)
-	if err != nil || created {
+	created, err := e.persist(ctx, record, state, nil)
+	if err != nil {
 		return err
+	}
+	if created {
+		e.emit(ctx, record, state, "")
+		return nil
 	}
 	_, existing, err := e.load(ctx, id)
 	if err != nil {
@@ -247,7 +257,7 @@ func (e *Engine) Signal(ctx context.Context, id, name string, input any) error {
 			}
 			return false, nil
 		}
-		if state.Status == Completed || state.Status == Failed || state.Status == Canceled {
+		if terminal(state.Status) {
 			return false, ErrClosed
 		}
 		if len(state.Signals) >= maxEntries {
@@ -318,13 +328,15 @@ func (e *Engine) Advance(ctx context.Context, id string) error {
 		return nil
 	}
 	record.DueAt = now.Add(e.lease)
+	previous := state.Status
 	state.Status = Running
 	state.Claim = record.Revision + 1
 	state.Wait = suspension{}
-	ok, err := e.persist(ctx, record, state)
+	ok, err := e.persist(ctx, record, state, nil)
 	if err != nil || !ok {
 		return err
 	}
+	e.emit(ctx, record, state, previous)
 
 	handle := e.definition(state.Definition)
 	if handle == nil {
@@ -352,7 +364,7 @@ func (e *Engine) Advance(ctx context.Context, id string) error {
 			state.Status = Waiting
 			state.Wait = run.park
 			record.DueAt = run.park.Deadline
-			if _, ready := signalValue(*state, run.park); ready {
+			if _, ready := signalValue(*state, run.park); ready || inboxReady(*state, run.park) {
 				record.DueAt = e.now().UTC()
 			}
 		default:
@@ -407,14 +419,14 @@ func (e *Engine) load(ctx context.Context, id string) (Record, runState, error) 
 // decodeState checks the persisted format before interpreting the engine's fields.
 func decodeState(record Record) (runState, error) {
 	var state runState
-	if err := json.Unmarshal(record.State, &state); err != nil || state.Version < stateVersion || state.Version > extendedStateVersion {
+	if err := json.Unmarshal(record.State, &state); err != nil || state.Version < stateVersion || state.Version > inboxStateVersion {
 		return runState{}, ErrState
 	}
 	return state, nil
 }
 
 // persist creates revision one or commits against the revision the caller read.
-func (e *Engine) persist(ctx context.Context, record Record, state runState) (bool, error) {
+func (e *Engine) persist(ctx context.Context, record Record, state runState, finishedAt *time.Time) (bool, error) {
 	var err error
 	record.State, err = json.Marshal(state)
 	if err != nil {
@@ -423,6 +435,9 @@ func (e *Engine) persist(ctx context.Context, record Record, state runState) (bo
 	record.Revision++
 	if record.Revision == 1 {
 		return e.store.Create(ctx, record)
+	}
+	if store, ok := e.store.(RetentionStore); ok && finishedAt != nil {
+		return store.UpdateFinished(ctx, record, *finishedAt)
 	}
 	return e.store.Update(ctx, record)
 }
@@ -437,13 +452,29 @@ func (e *Engine) change(ctx context.Context, id string, mutate func(*Record, *ru
 		if err != nil {
 			return err
 		}
+		previous, wasPurged := state.Status, state.Purged
 		changed, err := mutate(&record, &state)
 		if err != nil || !changed {
 			return err
 		}
-		committed, err := e.persist(ctx, record, state)
-		if err != nil || committed {
+		transition := previous != state.Status || wasPurged != state.Purged
+		var finishedAt *time.Time
+		if transition && (terminal(previous) || terminal(state.Status)) {
+			at := time.Time{}
+			if terminal(state.Status) && !state.Purged {
+				at = e.now().UTC()
+			}
+			finishedAt = &at
+		}
+		committed, err := e.persist(ctx, record, state, finishedAt)
+		if err != nil {
 			return err
+		}
+		if committed {
+			if transition {
+				e.emit(ctx, record, state, previous)
+			}
+			return nil
 		}
 	}
 }

@@ -73,7 +73,7 @@ func TestInspectRunInvalidHistory(t *testing.T) {
 	_, err = e.persist(ctx, Record{ID: "unsupported"}, runState{
 		Version: stateVersion,
 		History: map[string]historyEntry{"unknown": {Kind: "unrecognized operation"}},
-	})
+	}, nil)
 	check(t, err, nil)
 	_, err = e.InspectRun(ctx, "unsupported")
 	check(t, err, ErrState)

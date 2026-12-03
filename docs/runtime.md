@@ -4,13 +4,15 @@
 
 Workflow invokes a registered function from the top on every advance. Put external reads and writes inside named `Run.Do` or `Step` calls. Branch on the run input or a recorded result. Keep a name unique within a run, including names produced in loops. Return errors from workflow operations to the engine so it can park the run or record the failure. Represent business decisions as typed results so replay takes the same branch.
 
-Use stable step names in code changes. Renaming a step gives it a new checkpoint identity. Keep result and signal types compatible with previously stored JSON. Register a new definition name for incompatible changes and keep the previous definition available until its runs finish. Deploy the current library to all producers and workers sharing a store before using deadline-free waits, permanent failures, persisted per-step timeouts, or purge. These features can write version 3 state. Older binaries reject that state with `ErrState`.
+Use stable step names in code changes. Renaming a step gives it a new checkpoint identity. Keep result and message types compatible with previously stored JSON. Register a new definition name for incompatible changes and keep the previous definition available until its runs finish. Deploy the current library to all producers and workers sharing a store before using inboxes. Inboxes write version 4 state, which earlier binaries reject with `ErrState`.
 
 If a worker exits after an external side effect but before saving the checkpoint, the next worker can call the step again. Call `CurrentStep(ctx)` inside `Run.Do` or `Step` and pass its `Key` to the external service. The key stays stable across automatic attempts, lease recovery, and `Engine.Retry`. Namespace the key if multiple workflow stores send writes to the same service. `Attempt` starts at one and can repeat when the previous worker exits before saving its failure.
 
 ## Scheduling and recovery
 
 The store atomically commits the next deadline and run state. A parked timer keeps its original deadline. A signal can arrive before the run reaches the corresponding wait. Each signal name accepts one value per run, and an identical encoded value can be sent again. Declare a named `Signal[T]` to share the payload type between the sender and the workflow. Use `Signal.Await` to wait indefinitely or `Signal.Wait` to set a deadline. The worker persists the choice between a signal accepted before the deadline and a timeout. A run parked in `Await` has no scheduled wake-up until the matching value arrives.
+
+Use an `Inbox[T]` for several messages sent to the same run. Each send has an application-owned message ID. Repeating an ID with the same encoded value succeeds until purge. A different value for an existing ID returns `ErrConflict`. `Inbox.Next` reads messages in commit order and parks when the inbox is empty. Give every read its own checkpoint name, including reads inside loops. The cursor and checkpoint commit together, so replay reuses the original message. Keep existing reads in order when deploying changes to a workflow with runs in flight. Each run holds up to 128 messages across its inboxes, including messages read earlier. Use native Temporal messaging and Continue-As-New for streams that need multiple run histories.
 
 The Queue adapter submits due run IDs. Schedule periodic scans even if another caller dispatches after sending a signal. Multiple scans can submit the same ID, so a worker claims the stored record before running it. A claimed run is due again after its lease expires. The store rejects stale worker writes after a new claim. If a worker cannot find a definition, the run becomes due again when that claim expires. Other runs can advance while the registration is fixed. Set the lease long enough for one advance, and pass the supplied context through to I/O.
 
@@ -26,13 +28,17 @@ Use `Engine.InspectRun` to read the run status and saved checkpoints from one re
 
 Use `Engine.Cancel` to clear a pending wake-up and revoke the worker's claim. Repeating cancellation is safe. An external call already in progress can still complete. The canceled worker cannot commit its result or begin another step.
 
+Register `Engine.SetObserver` on each producer and worker whose lifecycle changes you want to observe. The callback receives a snapshot, previous status, timestamp, and revision after an acknowledged commit. A purge sets `Event.Purged`. Concurrent operations can invoke the observer concurrently, and their events can arrive in a different order from their revisions. Keep callbacks short and safe to call concurrently. Use store inspection to recover durable state after a process exits between committing a change and invoking the observer.
+
 ## Storage
 
 The SQLite store uses WAL mode and a local database file. Back up the database with a SQLite-aware backup procedure. Keep the database on a filesystem SQLite supports. Open the same file when restarting a worker. Use the memory store for isolated tests and process-local runs.
 
 Workflow encodes inputs, results, and signal values as JSON. Each value can contain up to 16 KiB of encoded data. Each run can retain 128 named operations and 128 signals. Keep sensitive business data in the application database and pass its identifiers into the workflow. The application owns access control for result, signal, and retry endpoints.
 
-Use `Engine.Purge` to remove a finished run's input, result, signals, and checkpoints. The run stays visible in listings with its original status, and `Start`, `Result`, and `Retry` return `ErrPurged` for its reserved ID. Purging a failed run gives up its checkpoints and retry eligibility. Apply your storage retention policy to database pages, WAL files, and backups as well.
+Use `Engine.Purge` to remove a finished run's input, result, messages, and checkpoints. The run stays visible in listings with its original status, and `Start`, `Result`, and `Retry` return `ErrPurged` for its reserved ID. Purging a failed run gives up its checkpoints and retry eligibility. Apply your storage retention policy to database pages, WAL files, and backups as well.
+
+Call `Engine.Prune` from an application scheduler with a cutoff and a batch limit from 1 to 200. It selects runs that finished at or before the cutoff, oldest first, and rechecks each revision before purging. A run that changed after selection stays eligible for future scans under its new finish time. The memory and SQLite stores support the finish index. Runs that finished before the index was introduced can still be purged by ID. Custom stores can implement `RetentionStore` to support age-based cleanup.
 
 ## Run results
 

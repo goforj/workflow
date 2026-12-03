@@ -136,7 +136,7 @@ func (r *Run) wait(name string, duration time.Duration, kind string) (json.RawMe
 		if result.Kind == "" {
 			result.Kind = kind
 			if duration == 0 {
-				current.Version = extendedStateVersion
+				current.Version = max(current.Version, extendedStateVersion)
 			} else {
 				result.Deadline = now.Add(duration)
 			}
@@ -209,7 +209,7 @@ func (r *Run) checkpoint(name string, entry historyEntry) error {
 		if entry.Retry != nil {
 			state.Version = max(state.Version, retryStateVersion)
 			if entry.Retry.Permanent || entry.Retry.Timeout > 0 {
-				state.Version = extendedStateVersion
+				state.Version = max(state.Version, extendedStateVersion)
 			}
 		}
 	})

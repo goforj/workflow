@@ -27,6 +27,9 @@ CREATE INDEX IF NOT EXISTS workflow_runs_due
 	ON workflow_runs (due_ns, id) WHERE due_ns IS NOT NULL;
 `
 
+const updateRun = `UPDATE workflow_runs SET revision = ?, due_ns = ?, state = ?
+	WHERE id = ? AND revision = ?`
+
 // Store persists workflow state and an index of due runs in a SQLite file.
 type Store struct {
 	db *sql.DB
@@ -71,7 +74,7 @@ func openDatabase(ctx context.Context, dsn string) (*Store, error) {
 	}
 	db := sql.OpenDB(connector)
 	db.SetMaxOpenConns(1)
-	if _, err := db.ExecContext(ctx, schema); err != nil {
+	if _, err := db.ExecContext(ctx, schema+retentionSchema); err != nil {
 		return nil, errors.Join(err, db.Close())
 	}
 	return &Store{db: db}, nil
@@ -135,9 +138,7 @@ func (s *Store) Update(ctx context.Context, record workflow.Record) (bool, error
 	if err != nil {
 		return false, err
 	}
-	result, err := s.db.ExecContext(ctx, `
-		UPDATE workflow_runs SET revision = ?, due_ns = ?, state = ?
-		WHERE id = ? AND revision = ?`,
+	result, err := s.db.ExecContext(ctx, updateRun,
 		record.Revision, due, record.State, record.ID, record.Revision-1)
 	return changed(result, err)
 }

@@ -35,13 +35,14 @@ type Store interface {
 
 // MemoryStore keeps workflow records in a single process for tests and local use.
 type MemoryStore struct {
-	mu      sync.Mutex
-	records map[string]Record
+	mu       sync.Mutex
+	records  map[string]Record
+	finished map[string]time.Time
 }
 
 // NewMemoryStore returns an empty store for workflows that can lose state on exit.
 func NewMemoryStore() *MemoryStore {
-	return &MemoryStore{records: make(map[string]Record)}
+	return &MemoryStore{records: make(map[string]Record), finished: make(map[string]time.Time)}
 }
 
 // Create reserves the ID before another goroutine can insert the same run.
@@ -76,6 +77,11 @@ func (s *MemoryStore) Load(ctx context.Context, id string) (Record, error) {
 
 // Update commits the next revision without overwriting another worker's changes.
 func (s *MemoryStore) Update(ctx context.Context, record Record) (bool, error) {
+	return s.UpdateFinished(ctx, record, time.Time{})
+}
+
+// UpdateFinished updates the finish index under the same lock as the revision.
+func (s *MemoryStore) UpdateFinished(ctx context.Context, record Record, finishedAt time.Time) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
@@ -87,7 +93,38 @@ func (s *MemoryStore) Update(ctx context.Context, record Record) (bool, error) {
 	}
 	record.State = bytes.Clone(record.State)
 	s.records[record.ID] = record
+	if finishedAt.IsZero() {
+		delete(s.finished, record.ID)
+	} else {
+		s.finished[record.ID] = finishedAt
+	}
 	return true, nil
+}
+
+// Finished lists current finished revisions in retention order.
+func (s *MemoryStore) Finished(ctx context.Context, through time.Time, limit int) ([]FinishedRun, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if limit < 1 {
+		return nil, ErrInvalid
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var matches []FinishedRun
+	for id, finishedAt := range s.finished {
+		if !finishedAt.After(through) {
+			matches = append(matches, FinishedRun{ID: id, Revision: s.records[id].Revision})
+		}
+	}
+	sort.Slice(matches, func(i, j int) bool {
+		left, right := matches[i].ID, matches[j].ID
+		if s.finished[left].Equal(s.finished[right]) {
+			return left < right
+		}
+		return s.finished[left].Before(s.finished[right])
+	})
+	return matches[:min(limit, len(matches))], nil
 }
 
 // Due orders work consistently with persistent stores so tests observe the same priority.

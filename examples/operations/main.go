@@ -54,6 +54,14 @@ func example(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	// begin observe-runs
+	engine.SetObserver(func(_ context.Context, event workflow.Event) {
+		if event.Previous == workflow.Failed && event.Run.Status == workflow.Pending {
+			fmt.Printf("Retry scheduled for %s\n", event.Run.ID)
+			// Retry scheduled for INV-1042
+		}
+	})
+	// end observe-runs
 	ledgerAvailable := false
 	handle := exportInvoice(func(_ context.Context, invoice Invoice, idempotencyKey string) error {
 		if idempotencyKey == "" {
@@ -144,6 +152,16 @@ func example(ctx context.Context) error {
 	fmt.Printf("%s is %s\n", stopped.ID, stopped.Status)
 	// INV-1043 is canceled
 	// end cancel-run
+	// Simulate the next scheduled cleanup after the retention window.
+	now = now.Add(48 * time.Hour)
+	// begin prune-runs
+	count, err := engine.Prune(ctx, now.Add(-24*time.Hour), 100)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("Pruned workflow data from %d run\n", count)
+	// Pruned workflow data from 1 run
+	// end prune-runs
 	return nil
 }
 
@@ -151,6 +169,8 @@ func example(ctx context.Context) error {
 // Recorded export request for INV-1042
 // INV-1042 is waiting for export invoice
 // export invoice exhausted 3 attempts
+// Retry scheduled for INV-1042
 // Exported INV-1042 (8290 cents)
 // Purged workflow data for INV-1042
 // INV-1043 is canceled
+// Pruned workflow data from 1 run
