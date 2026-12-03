@@ -40,6 +40,7 @@ func generate(root string, check bool) error {
 		"/examples/temporal/approval/main.go",
 		"/examples/temporal/approval/diagnose.go",
 		"/examples/temporal/approval/recover.go",
+		"/workflowtest/harness_test.go",
 	} {
 		source, err := os.ReadFile(root + name)
 		if err != nil {

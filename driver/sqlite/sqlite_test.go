@@ -15,6 +15,33 @@ import (
 
 const crashCode = 73
 
+// TestSQLiteResultSurvivesReopen reads a completed result from a separate engine and connection.
+func TestSQLiteResultSurvivesReopen(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "workflow.db")
+	store, err := Open(ctx, path)
+	require(t, err, nil)
+	engine, err := workflow.New(store, workflow.Config{})
+	require(t, err, nil)
+	require(t, workflow.RegisterResult(engine, "expense", func(_ *workflow.Run, id string) (string, error) {
+		return "approved " + id, nil
+	}), nil)
+	require(t, engine.Start(ctx, "expense-42", "expense", "EXP-42"), nil)
+	require(t, engine.Advance(ctx, "expense-42"), nil)
+	require(t, store.Close(), nil)
+
+	store, err = Open(ctx, path)
+	require(t, err, nil)
+	t.Cleanup(func() { require(t, store.Close(), nil) })
+	reader, err := workflow.New(store, workflow.Config{})
+	require(t, err, nil)
+	var result string
+	require(t, reader.Result(ctx, "expense-42", &result), nil)
+	if result != "approved EXP-42" {
+		t.Fatalf("result = %q", result)
+	}
+}
+
 // TestSQLiteStoreContract exercises durable revisions, ownership, and deadline ordering.
 func TestSQLiteStoreContract(t *testing.T) {
 	ctx := t.Context()

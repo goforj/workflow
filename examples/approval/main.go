@@ -25,9 +25,14 @@ type Decision struct {
 	Approved bool
 }
 
+// Outcome is the expense decision saved with the completed run.
+type Outcome struct {
+	Status string
+}
+
 // approveExpense keeps the request, deadline, and decision in one readable function.
 // begin approval-definition
-func approveExpense(run *workflow.Run, expense Expense) error {
+func approveExpense(run *workflow.Run, expense Expense) (Outcome, error) {
 	if err := run.Do("request approval", func(ctx context.Context) error {
 		// In an app, use run.ID() and the step name as the request's idempotency key.
 		_, err := fmt.Printf("Requested approval for %s from %s (%d cents)\n",
@@ -35,25 +40,21 @@ func approveExpense(run *workflow.Run, expense Expense) error {
 		// Requested approval for EXP-42 from Priya (8290 cents)
 		return err
 	}); err != nil {
-		return err
+		return Outcome{}, err
 	}
 
 	decision, received, err := workflow.Wait[Decision](run, "decision", 48*time.Hour)
 	if err != nil {
-		return err
+		return Outcome{}, err
 	}
-	return run.Do("record decision", func(ctx context.Context) error {
-		switch {
-		case !received:
-			fmt.Printf("Expired %s\n", expense.ID)
-		case decision.Approved:
-			fmt.Printf("Approved %s\n", expense.ID)
-			// Approved EXP-42
-		default:
-			fmt.Printf("Declined %s\n", expense.ID)
-		}
-		return nil
-	})
+	switch {
+	case !received:
+		return Outcome{Status: "expired"}, nil
+	case decision.Approved:
+		return Outcome{Status: "approved"}, nil
+	default:
+		return Outcome{Status: "declined"}, nil
+	}
 }
 
 // end approval-definition
@@ -83,7 +84,7 @@ func example(ctx context.Context) error {
 	if err != nil {
 		return errors.Join(err, store.Close())
 	}
-	if err := workflow.Register(engine, "expense.approval.v1", approveExpense); err != nil {
+	if err := workflow.RegisterResult(engine, "expense.approval.v1", approveExpense); err != nil {
 		return errors.Join(err, store.Close())
 	}
 	expense := Expense{ID: "EXP-42", AmountCents: 8290, Reviewer: "Priya"}
@@ -117,7 +118,7 @@ func example(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := workflow.Register(engine, "expense.approval.v1", approveExpense); err != nil {
+	if err := workflow.RegisterResult(engine, "expense.approval.v1", approveExpense); err != nil {
 		return err
 	}
 
@@ -135,14 +136,18 @@ func example(ctx context.Context) error {
 		}
 	}
 	// end signal
-	state, err = engine.Inspect(ctx, id)
-	if err != nil {
+	// begin result
+	var outcome Outcome
+	if err := engine.Result(ctx, id, &outcome); err != nil {
 		return err
 	}
-	if state.Status != workflow.Completed {
-		return fmt.Errorf("expected completed, got %s", state.Status)
+	if outcome.Status != "approved" {
+		return fmt.Errorf("expected approval, got %s", outcome.Status)
 	}
-	return nil
+	_, err = fmt.Printf("Approved %s\n", expense.ID)
+	// Approved EXP-42
+	return err
+	// end result
 }
 
 // Output:

@@ -37,7 +37,8 @@ var (
 	// ErrState indicates that persisted state cannot be read by this version.
 	ErrState = errors.New("workflow: invalid or unsupported persisted state")
 
-	errSuspended = errors.New("workflow: run suspended")
+	errSuspended      = errors.New("workflow: run suspended")
+	errResultEncoding = errors.New("workflow: result encoding failed")
 )
 
 // Status describes the durable state of a workflow run.
@@ -89,7 +90,7 @@ type Engine struct {
 	definitions map[string]definition
 }
 
-type definition func(*Run, json.RawMessage) error
+type definition func(*Run, json.RawMessage) (json.RawMessage, error)
 
 type runState struct {
 	Version    int                     `json:"version"`
@@ -99,6 +100,7 @@ type runState struct {
 	Claim      int64                   `json:"claim,omitempty"`
 	Wait       suspension              `json:"wait"`
 	Failure    string                  `json:"failure,omitempty"`
+	Result     json.RawMessage         `json:"result,omitempty"`
 	History    map[string]historyEntry `json:"history,omitempty"`
 	Signals    map[string]signal       `json:"signals,omitempty"`
 }
@@ -139,7 +141,17 @@ func New(store Store, config Config) (*Engine, error) {
 // Register binds a typed Go function to a stable definition name. Keep the name
 // and its input encoding compatible until runs created with it finish.
 func Register[T any](engine *Engine, name string, handle func(*Run, T) error) error {
-	if !validName(name) || handle == nil {
+	if handle == nil {
+		return ErrInvalid
+	}
+	return register(engine, name, func(run *Run, input T) (json.RawMessage, error) {
+		return nil, handle(run, input)
+	})
+}
+
+// register shares the durable name and input contract between workflow definitions.
+func register[T any](engine *Engine, name string, handle func(*Run, T) (json.RawMessage, error)) error {
+	if !validName(name) {
 		return ErrInvalid
 	}
 	engine.mu.Lock()
@@ -147,10 +159,10 @@ func Register[T any](engine *Engine, name string, handle func(*Run, T) error) er
 	if _, exists := engine.definitions[name]; exists {
 		return ErrConflict
 	}
-	engine.definitions[name] = func(run *Run, raw json.RawMessage) error {
+	engine.definitions[name] = func(run *Run, raw json.RawMessage) (json.RawMessage, error) {
 		var input T
 		if err := json.Unmarshal(raw, &input); err != nil {
-			return ErrState
+			return nil, ErrState
 		}
 		return handle(run, input)
 	}
@@ -307,7 +319,7 @@ func (e *Engine) Advance(ctx context.Context, id string) error {
 	work, cancel := context.WithTimeout(ctx, e.lease)
 	defer cancel()
 	run := &Run{engine: e, ctx: work, id: record.ID, claim: state.Claim, used: make(map[string]struct{})}
-	failure := invoke(handle, run, state.Input)
+	result, failure := invoke(handle, run, state.Input)
 	if run.storeErr != nil {
 		return run.storeErr
 	}
@@ -330,27 +342,31 @@ func (e *Engine) Advance(ctx context.Context, id string) error {
 			}
 		default:
 			state.Status = Completed
+			state.Result = result
 		}
 	})
 }
 
 // invoke distinguishes application failures from a normal suspension and keeps
 // application error text and panic values out of persisted state.
-func invoke(handle definition, run *Run, input json.RawMessage) (failure string) {
+func invoke(handle definition, run *Run, input json.RawMessage) (result json.RawMessage, failure string) {
 	defer func() {
 		if recover() != nil {
 			failure = "workflow panicked"
 		}
 	}()
-	switch err := handle(run, input); {
+	result, err := handle(run, input)
+	switch {
 	case err == nil:
-		return ""
+		return result, ""
 	case errors.Is(err, errSuspended):
-		return ""
+		return nil, ""
 	case errors.Is(err, ErrAttemptsExhausted):
-		return "step attempts exhausted"
+		return nil, "step attempts exhausted"
+	case errors.Is(err, errResultEncoding):
+		return nil, "workflow result could not be stored"
 	default:
-		return "workflow returned an error"
+		return nil, "workflow returned an error"
 	}
 }
 
@@ -414,7 +430,7 @@ func validName(name string) bool {
 	return name != "" && len(name) <= maxNameBytes && strings.TrimSpace(name) == name && utf8.ValidString(name)
 }
 
-// encodeValue applies the same storage limit to inputs, signals, and step results.
+// encodeValue applies the same storage limit to inputs, signals, and results.
 func encodeValue(value any) (json.RawMessage, error) {
 	raw, err := json.Marshal(value)
 	if err != nil {

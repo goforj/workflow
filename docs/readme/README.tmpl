@@ -56,9 +56,10 @@ See [Temporal runtime behavior](docs/temporal.md) for run IDs, signals, cancella
 | Group | Functions |
 | ---: | --- |
 | **Define** | [Run.Do](#run-do) · [Wait](#wait) |
-| **Start** | [Register](#register) · [Engine.Start](#engine-start) |
+| **Start** | [Register](#register) · [RegisterResult](#register-result) · [Engine.Start](#engine-start) |
 | **Advance** | [Engine.Advance](#engine-advance) · [Engine.Inspect](#engine-inspect) |
 | **Resume** | [Engine.Signal](#engine-signal) · [Engine.Due](#engine-due) |
+| **Read output** | [Engine.Result](#engine-result) |
 | **Operate** | [WithRetry](#with-retry) · [Engine.Cancel](#engine-cancel) |
 | **Temporal operations** | [ListExecutions](#list-executions) · [InspectExecution](#inspect-execution) · [ResetFailedExecution](#reset-failed-execution) |
 
@@ -76,14 +77,14 @@ See [Temporal runtime behavior](docs/temporal.md) for run IDs, signals, cancella
 
 ### Start
 
-<a name="register"></a><a name="engine-start"></a>
+<a name="register"></a><a name="register-result"></a><a name="engine-start"></a>
 
-#### Register · Engine.Start
+#### Register · RegisterResult · Engine.Start
 
-Register the definition under a stable name. Start the run with an application-owned ID so callers can repeat the same request if storage acceptance is uncertain.
+Register a definition under a stable name. Use `Register` for workflows that return only an error, as in the quickstart. Use `RegisterResult` to save the typed value a workflow returns. Start the run with an application-owned ID so callers can repeat the same request if storage acceptance is uncertain.
 
 ```go
-{{ snippet "start" "Register" "Start" }}
+{{ snippet "start" "RegisterResult" "Start" }}
 ```
 
 ### Advance
@@ -108,6 +109,18 @@ Save the approval signal. Once the signal makes the run due, the same worker loo
 
 ```go
 {{ snippet "signal" "Signal" "Due" }}
+```
+
+### Read output
+
+<a name="engine-result"></a>
+
+#### Engine.Result
+
+Read the saved result after the run completes. An embedded worker commits the result and the completed status together.
+
+```go
+{{ snippet "result" "Result" }}
 ```
 
 ### Operate
@@ -159,6 +172,14 @@ After fixing a failed activity, use its scheduling workflow task as the reset bo
 ```
 
 Run `go -C examples/temporal run ./approval -recover` to retry a ledger export while preserving the approval. Review the [reset behavior](docs/temporal.md#recover-a-failed-execution) before using it on other runs.
+
+## Test a workflow
+
+Create a harness with `workflowtest.New(t)` and register your definitions on `h.Engine()`. The harness advances the embedded engine in memory. Use `h.Travel` to move its clock for timers, deadlines, and retries. [Approval and timeout test](workflowtest/harness_test.go)
+
+```go
+{{ snippet "workflow-test" "Start" "RequireStatus" "Signal" "Advance" "Result" }}
+```
 
 ## Development
 

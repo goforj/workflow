@@ -24,4 +24,10 @@ Use `Engine.Cancel` to clear a pending wake-up and revoke the worker's claim. Re
 
 The SQLite store uses WAL mode and a local database file. Back up the database with a SQLite-aware backup procedure. Keep the database on a filesystem SQLite supports. Open the same file when restarting a worker. Use the memory store for isolated tests and process-local runs.
 
-Workflow encodes inputs, step results, and signal values as JSON. Each value can contain up to 16 KiB of encoded data. Each run can retain 128 named operations and 128 signals. Keep sensitive business data in the application database and pass its identifiers into the workflow. The application owns access control for signal and retry endpoints.
+Workflow encodes inputs, results, and signal values as JSON. Each value can contain up to 16 KiB of encoded data. Each run can retain 128 named operations and 128 signals. Keep sensitive business data in the application database and pass its identifiers into the workflow. The application owns access control for result, signal, and retry endpoints.
+
+## Run results
+
+Use `RegisterResult` for definitions that return a value and an error. The worker saves the JSON value in the same store update as the completed status. Oversized or unencodable results fail the run. Keep registered result types compatible with saved JSON while applications still need to read those results.
+
+`Engine.Result` reads the saved result into a non-nil pointer. It returns `ErrClosed` unless the run is complete. A run completed by `Register`, including existing records, returns `ErrNoResult`. An explicit JSON `null` is a recorded result. `Inspect` continues to report status without exposing result payloads.

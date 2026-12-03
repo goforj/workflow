@@ -166,9 +166,10 @@ See [Temporal runtime behavior](docs/temporal.md) for run IDs, signals, cancella
 | Group | Functions |
 | ---: | --- |
 | **Define** | [Run.Do](#run-do) · [Wait](#wait) |
-| **Start** | [Register](#register) · [Engine.Start](#engine-start) |
+| **Start** | [Register](#register) · [RegisterResult](#register-result) · [Engine.Start](#engine-start) |
 | **Advance** | [Engine.Advance](#engine-advance) · [Engine.Inspect](#engine-inspect) |
 | **Resume** | [Engine.Signal](#engine-signal) · [Engine.Due](#engine-due) |
+| **Read output** | [Engine.Result](#engine-result) |
 | **Operate** | [WithRetry](#with-retry) · [Engine.Cancel](#engine-cancel) |
 | **Temporal operations** | [ListExecutions](#list-executions) · [InspectExecution](#inspect-execution) · [ResetFailedExecution](#reset-failed-execution) |
 
@@ -181,7 +182,7 @@ See [Temporal runtime behavior](docs/temporal.md) for run IDs, signals, cancella
 `Run.Do` records a successful side effect. `Wait` returns a typed signal or indicates the deadline expired. For a typed checkpoint use `Step`. For a timer without a signal use `Run.Sleep`.
 
 ```go
-func approveExpense(run *workflow.Run, expense Expense) error {
+func approveExpense(run *workflow.Run, expense Expense) (Outcome, error) {
 	if err := run.Do("request approval", func(ctx context.Context) error {
 		// In an app, use run.ID() and the step name as the request's idempotency key.
 		_, err := fmt.Printf("Requested approval for %s from %s (%d cents)\n",
@@ -189,36 +190,32 @@ func approveExpense(run *workflow.Run, expense Expense) error {
 		// Requested approval for EXP-42 from Priya (8290 cents)
 		return err
 	}); err != nil {
-		return err
+		return Outcome{}, err
 	}
 
 	decision, received, err := workflow.Wait[Decision](run, "decision", 48*time.Hour)
 	if err != nil {
-		return err
+		return Outcome{}, err
 	}
-	return run.Do("record decision", func(ctx context.Context) error {
-		switch {
-		case !received:
-			fmt.Printf("Expired %s\n", expense.ID)
-		case decision.Approved:
-			fmt.Printf("Approved %s\n", expense.ID)
-			// Approved EXP-42
-		default:
-			fmt.Printf("Declined %s\n", expense.ID)
-		}
-		return nil
-	})
+	switch {
+	case !received:
+		return Outcome{Status: "expired"}, nil
+	case decision.Approved:
+		return Outcome{Status: "approved"}, nil
+	default:
+		return Outcome{Status: "declined"}, nil
+	}
 }
 
 ```
 
 ### Start
 
-<a name="register"></a><a name="engine-start"></a>
+<a name="register"></a><a name="register-result"></a><a name="engine-start"></a>
 
-#### Register · Engine.Start
+#### Register · RegisterResult · Engine.Start
 
-Register the definition under a stable name. Start the run with an application-owned ID so callers can repeat the same request if storage acceptance is uncertain.
+Register a definition under a stable name. Use `Register` for workflows that return only an error, as in the quickstart. Use `RegisterResult` to save the typed value a workflow returns. Start the run with an application-owned ID so callers can repeat the same request if storage acceptance is uncertain.
 
 ```go
 store, err := sqlite.Open(ctx, path)
@@ -229,7 +226,7 @@ engine, err := workflow.New(store, workflow.Config{})
 if err != nil {
 	return errors.Join(err, store.Close())
 }
-if err := workflow.Register(engine, "expense.approval.v1", approveExpense); err != nil {
+if err := workflow.RegisterResult(engine, "expense.approval.v1", approveExpense); err != nil {
 	return errors.Join(err, store.Close())
 }
 expense := Expense{ID: "EXP-42", AmountCents: 8290, Reviewer: "Priya"}
@@ -280,6 +277,27 @@ for _, runID := range due {
 		return err
 	}
 }
+```
+
+### Read output
+
+<a name="engine-result"></a>
+
+#### Engine.Result
+
+Read the saved result after the run completes. An embedded worker commits the result and the completed status together.
+
+```go
+var outcome Outcome
+if err := engine.Result(ctx, id, &outcome); err != nil {
+	return err
+}
+if outcome.Status != "approved" {
+	return fmt.Errorf("expected approval, got %s", outcome.Status)
+}
+_, err = fmt.Printf("Approved %s\n", expense.ID)
+// Approved EXP-42
+return err
 ```
 
 ### Operate
@@ -377,6 +395,24 @@ if err != nil {
 ```
 
 Run `go -C examples/temporal run ./approval -recover` to retry a ledger export while preserving the approval. Review the [reset behavior](docs/temporal.md#recover-a-failed-execution) before using it on other runs.
+
+## Test a workflow
+
+Create a harness with `workflowtest.New(t)` and register your definitions on `h.Engine()`. The harness advances the embedded engine in memory. Use `h.Travel` to move its clock for timers, deadlines, and retries. [Approval and timeout test](workflowtest/harness_test.go)
+
+```go
+approved := h.Start("expense-42", "approval", "EXP-42")
+approved.RequireStatus(workflow.Waiting)
+// The producer sends the decision while the run is waiting for a worker.
+approved.Signal("decision", "approved")
+approved.Advance()
+approved.RequireStatus(workflow.Completed)
+var result string
+approved.Result(&result)
+if result != "approved" {
+	t.Fatalf("result = %q", result)
+}
+```
 
 ## Development
 
