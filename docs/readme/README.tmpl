@@ -22,8 +22,6 @@ go -C examples run ./quickstart
 {{ output }}
 ```
 
-`main` registers the workflow, starts the run, and advances it until `Wait` parks it. After the signal, the second `Advance` reuses the completed notification step and finishes the approval.
-
 ```go
 {{ snippet "quickstart" "NewMemoryStore" "Register" "Start" "Do" "Wait" "Signal" "Advance" }}
 ```
