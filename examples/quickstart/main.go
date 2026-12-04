@@ -8,7 +8,10 @@ import (
 	"github.com/goforj/workflow"
 )
 
+// begin approval-signal
 const decision = workflow.Signal[string]("decision")
+
+// end approval-signal
 
 // main runs an expense approval from start to finish.
 func main() {
@@ -19,10 +22,13 @@ func main() {
 
 // example advances the run once before and once after sending the decision.
 func example(ctx context.Context) error {
+	// begin memory-engine
 	engine, err := workflow.New(workflow.NewMemoryStore(), workflow.Config{})
 	if err != nil {
 		return err
 	}
+	// end memory-engine
+
 	// begin typed-start
 	const approval = workflow.Definition[string, string]("expense-approval.v1")
 	if err := approval.Register(engine, approveExpense); err != nil {
@@ -40,22 +46,27 @@ func example(ctx context.Context) error {
 	if err := engine.Advance(ctx, runID); err != nil {
 		return err
 	}
+	// end advance-run
+
+	// begin inspect-run
 	state, err := engine.Inspect(ctx, runID)
 	if err != nil {
 		return err
 	}
 	fmt.Printf("Approval is %s for a %s\n", state.Status, state.WaitingFor)
 	// Approval is waiting for a decision
-	// end advance-run
+	// end inspect-run
 
 	// begin signal-send
 	if err := decision.Send(ctx, engine, runID, "approved"); err != nil {
 		return err
 	}
 	// end signal-send
+	// begin resume-run
 	if err := engine.Advance(ctx, runID); err != nil {
 		return err
 	}
+	// end resume-run
 	// begin typed-result
 	result, err := approval.Result(ctx, engine, runID)
 	if err != nil {

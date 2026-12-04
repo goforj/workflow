@@ -12,7 +12,28 @@ Write long-running business processes as Go functions. Workflow saves named step
 
 ## Quick start
 
-Start an approval in memory, then try resuming one from SQLite. [Runnable quickstarts](examples#quick-start)
+Start an expense approval with an in-memory store. The handler waits for a decision using `decision.Await(run)`. [Complete Go program](examples/quickstart/main.go)
+
+```go
+{{ snippet "memory-engine" "New" "NewMemoryStore" }}
+
+{{ snippet "typed-start" "Definition" "Register" "Start" }}
+```
+
+Drive the run locally with `Advance` and send the review decision as a typed signal.
+
+```go
+{{ snippet "approval-signal" "Signal" }}
+
+{{ snippet "advance-run" "Advance" }}
+
+{{ snippet "signal-send" "Send" }}
+{{ snippet "resume-run" "Advance" }}
+
+{{ snippet "typed-result" "Result" }}
+```
+
+Run this example or try resuming an approval from SQLite. [Runnable quickstarts](examples#quick-start)
 
 <a name="stores-and-workers"></a>
 
@@ -146,7 +167,8 @@ Poll the store for due runs. The database example processes up to four runs at a
 Advance one run in a test or a custom worker. Inspect the stored status to see whether the run is waiting.
 
 ```go
-{{ snippet "advance-run" "Advance" "Inspect" }}
+{{ snippet "advance-run" "Advance" }}
+{{ snippet "inspect-run" "Inspect" }}
 ```
 
 ### Resume

@@ -12,7 +12,51 @@ Write long-running business processes as Go functions. Workflow saves named step
 
 ## Quick start
 
-Start an approval in memory, then try resuming one from SQLite. [Runnable quickstarts](examples#quick-start)
+Start an expense approval with an in-memory store. The handler waits for a decision using `decision.Await(run)`. [Complete Go program](examples/quickstart/main.go)
+
+```go
+engine, err := workflow.New(workflow.NewMemoryStore(), workflow.Config{})
+if err != nil {
+	return err
+}
+
+const approval = workflow.Definition[string, string]("expense-approval.v1")
+if err := approval.Register(engine, approveExpense); err != nil {
+	return err
+}
+
+const runID = "approval-42"
+if _, err := approval.Start(ctx, engine, runID, "EXP-42"); err != nil {
+	return err
+}
+```
+
+Drive the run locally with `Advance` and send the review decision as a typed signal.
+
+```go
+const decision = workflow.Signal[string]("decision")
+
+// Advance runs until the workflow waits for a decision.
+if err := engine.Advance(ctx, runID); err != nil {
+	return err
+}
+
+if err := decision.Send(ctx, engine, runID, "approved"); err != nil {
+	return err
+}
+if err := engine.Advance(ctx, runID); err != nil {
+	return err
+}
+
+result, err := approval.Result(ctx, engine, runID)
+if err != nil {
+	return err
+}
+fmt.Println(result)
+// EXP-42: approved
+```
+
+Run this example or try resuming an approval from SQLite. [Runnable quickstarts](examples#quick-start)
 
 <a name="stores-and-workers"></a>
 
