@@ -16,6 +16,10 @@ CREATE TABLE IF NOT EXISTS workflow_finished (
 CREATE INDEX IF NOT EXISTS workflow_finished_age ON workflow_finished (finished_ns, id);
 `
 
+const finishedQuery = `SELECT f.id, f.revision FROM workflow_finished f
+	JOIN workflow_runs r ON r.id = f.id AND r.revision = f.revision
+	WHERE f.finished_ns <= ? ORDER BY f.finished_ns, f.id LIMIT ?`
+
 var _ workflow.RetentionStore = (*Store)(nil)
 
 // UpdateFinished commits finish metadata in the same transaction as the run.
@@ -61,10 +65,7 @@ func (s *Store) Finished(ctx context.Context, through time.Time, limit int) ([]w
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT f.id, f.revision FROM workflow_finished f
-		JOIN workflow_runs r ON r.id = f.id AND r.revision = f.revision
-		WHERE f.finished_ns <= ? ORDER BY f.finished_ns, f.id LIMIT ?`, cutoff, limit)
+	rows, err := s.db.QueryContext(ctx, finishedQuery, cutoff, limit)
 	if err != nil {
 		return nil, err
 	}

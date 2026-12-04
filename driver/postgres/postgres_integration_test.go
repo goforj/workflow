@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"errors"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -64,6 +65,43 @@ func TestPostgresMigrations(t *testing.T) {
 		requirePostgres(t, err, nil)
 		requirePostgres(t, Migrate(t.Context(), first), workflow.ErrInvalid)
 	})
+}
+
+// TestPostgresIndexedDiscovery verifies bounded scans use the intended indexes on a settled history.
+func TestPostgresIndexedDiscovery(t *testing.T) {
+	ctx := t.Context()
+	db, _ := postgresPools(t)
+	requirePostgres(t, Migrate(ctx, db), nil)
+	_, err := db.ExecContext(ctx, `INSERT INTO workflow_runs (id, revision, due_ns, state, finished_ns)
+		SELECT convert_to('run-' || lpad(n::text, 6, '0'), 'UTF8'), 1,
+			CASE WHEN n <= 60 THEN n END, ''::bytea, CASE WHEN n > 60 THEN n END
+		FROM generate_series(1, 10000) AS n`)
+	requirePostgres(t, err, nil)
+	_, err = db.ExecContext(ctx, `ANALYZE workflow_runs`)
+	requirePostgres(t, err, nil)
+	assertPostgresIndex(t, db, "workflow_runs_due", statements.Due, int64(40), 10)
+	assertPostgresIndex(t, db, "workflow_runs_due", statements.ScanDueAfter, int64(40), int64(18), int64(18), []byte("run-000018"), 10)
+	assertPostgresIndex(t, db, "workflow_runs_finished", statements.Finished, int64(100), 10)
+}
+
+// assertPostgresIndex checks the database's plan for the actual store statement.
+func assertPostgresIndex(t *testing.T, db *sql.DB, index, query string, args ...any) {
+	t.Helper()
+	rows, err := db.QueryContext(t.Context(), `EXPLAIN `+query, args...)
+	requirePostgres(t, err, nil)
+	defer rows.Close()
+	var lines []string
+	for rows.Next() {
+		var line string
+		requirePostgres(t, rows.Scan(&line), nil)
+		lines = append(lines, line)
+	}
+	requirePostgres(t, rows.Err(), nil)
+	plan := strings.Join(lines, "\n")
+	t.Log(plan)
+	if !strings.Contains(plan, index) {
+		t.Fatalf("query plan did not use %s", index)
+	}
 }
 
 // postgresStores provisions an isolated schema and constructs both stores.

@@ -30,6 +30,9 @@ CREATE INDEX IF NOT EXISTS workflow_runs_due
 const updateRun = `UPDATE workflow_runs SET revision = ?, due_ns = ?, state = ?
 	WHERE id = ? AND revision = ?`
 
+const dueIDsQuery = `SELECT id FROM workflow_runs WHERE due_ns <= ? ORDER BY due_ns, id LIMIT ?`
+const dueRecordsQuery = `SELECT id, revision, due_ns, state FROM workflow_runs WHERE due_ns <= ?`
+
 // Store persists workflow state and an index of due runs in a SQLite file.
 type Store struct {
 	db *sql.DB
@@ -153,9 +156,7 @@ func (s *Store) Due(ctx context.Context, through time.Time, limit int) ([]string
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT id FROM workflow_runs WHERE due_ns <= ?
-		ORDER BY due_ns, id LIMIT ?`, due, limit)
+	rows, err := s.db.QueryContext(ctx, dueIDsQuery, due, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -184,7 +185,7 @@ func (s *Store) ScanDue(ctx context.Context, through time.Time, after workflow.D
 	if err != nil {
 		return err
 	}
-	query := `SELECT id, revision, due_ns, state FROM workflow_runs WHERE due_ns <= ?`
+	query := dueRecordsQuery
 	args := []any{due}
 	if previous.Valid {
 		query += ` AND (due_ns, id) > (?, ?)`

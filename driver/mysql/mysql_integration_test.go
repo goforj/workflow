@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"errors"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -64,6 +65,35 @@ func TestMySQLMigrations(t *testing.T) {
 		requireMySQL(t, err, nil)
 		requireMySQL(t, Migrate(t.Context(), first), workflow.ErrInvalid)
 	})
+}
+
+// TestMySQLIndexedDiscovery verifies bounded scans use the intended indexes on a settled history.
+func TestMySQLIndexedDiscovery(t *testing.T) {
+	ctx := t.Context()
+	db, _ := mysqlPools(t)
+	requireMySQL(t, Migrate(ctx, db), nil)
+	_, err := db.ExecContext(ctx, `INSERT INTO workflow_runs (id, revision, due_ns, state, finished_ns)
+		WITH RECURSIVE seq AS (SELECT 0 AS i UNION ALL SELECT i + 1 FROM seq WHERE i < 99)
+		SELECT CONCAT('run-', LPAD(n, 6, '0')), 1,
+			CASE WHEN n <= 60 THEN n END, X'', CASE WHEN n > 60 THEN n END
+		FROM (SELECT row_part.i * 100 + column_part.i + 1 AS n FROM seq row_part CROSS JOIN seq column_part) numbers`)
+	requireMySQL(t, err, nil)
+	_, err = db.ExecContext(ctx, `ANALYZE TABLE workflow_runs`)
+	requireMySQL(t, err, nil)
+	assertMySQLIndex(t, db, "workflow_runs_due", statements.Due, int64(40), 10)
+	assertMySQLIndex(t, db, "workflow_runs_due", statements.ScanDueAfter, int64(40), int64(18), int64(18), []byte("run-000018"), 10)
+	assertMySQLIndex(t, db, "workflow_runs_finished", statements.Finished, int64(100), 10)
+}
+
+// assertMySQLIndex checks the database's plan for the actual store statement.
+func assertMySQLIndex(t *testing.T, db *sql.DB, index, query string, args ...any) {
+	t.Helper()
+	var plan string
+	requireMySQL(t, db.QueryRowContext(t.Context(), `EXPLAIN FORMAT=TREE `+query, args...).Scan(&plan), nil)
+	t.Log(plan)
+	if !strings.Contains(plan, index) {
+		t.Fatalf("query plan did not use %s", index)
+	}
 }
 
 // mysqlStores provisions an isolated database and constructs both stores.
