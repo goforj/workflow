@@ -11,22 +11,23 @@ import (
 
 // CheckSharedStore checks visibility, scan ordering, and competing revisions
 // through two connections to one empty disposable store. The reader must
-// implement workflow.DueScanner and workflow.RunScanner. Discard the store after this check.
+// implement workflow.DueScanner. If it also implements workflow.RunScanner,
+// the check exercises operator scans. Discard the store after this check.
 func CheckSharedStore(ctx context.Context, first, second workflow.Store) error {
-	scanner, ok := second.(interface {
-		workflow.DueScanner
-		workflow.RunScanner
-	})
+	scanner, ok := second.(workflow.DueScanner)
 	if !ok {
 		return workflow.ErrUnsupported
 	}
 	boundary := time.Date(2026, 12, 3, 19, 22, 49, 11, time.UTC)
-	return errors.Join(
+	err := errors.Join(
 		checkDeadlineVisibility(ctx, first, second, scanner, boundary),
-		checkRunScan(ctx, scanner),
 		checkCompetingUpdates(ctx, first, second, boundary),
 		checkCanceledCalls(ctx, first, second, scanner, boundary),
 	)
+	if scanner, ok := second.(workflow.RunScanner); ok {
+		return errors.Join(err, checkRunScan(ctx, scanner))
+	}
+	return err
 }
 
 // checkRunScan resumes an operator scan through a binary primary key.

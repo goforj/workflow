@@ -1,0 +1,302 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"errors"
+	"io"
+	"log"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/go-sql-driver/mysql"
+	"github.com/goforj/queue"
+	"github.com/goforj/workflow"
+	"github.com/goforj/workflow/adapter/queue"
+)
+
+var databases = []string{"sqlite", "postgres", "mysql"}
+
+// TestDatabaseWorkerReplacement starts and stops the real worker command against every backend.
+func TestDatabaseWorkerReplacement(t *testing.T) {
+	for _, driver := range databases {
+		t.Run(driver, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			defer cancel()
+			db := testDatabase(t, driver)
+			t.Setenv("WORKFLOW_SQL_DRIVER", db.name)
+			t.Setenv("WORKFLOW_SQL_DSN", db.dsn)
+			const id = "EXP-42"
+			var result bytes.Buffer
+			logger := log.New(io.Discard, "", 0)
+			command := func(args ...string) {
+				t.Helper()
+				require(t, execute(ctx, args, &result, logger), nil)
+			}
+			command("start", id)
+			store, closeStore, err := db.open(ctx, false)
+			require(t, err, nil)
+			t.Cleanup(func() { require(t, closeStore(), nil) })
+			reader, err := workflow.New(store, workflow.Config{})
+			require(t, err, nil)
+
+			stop := startWorkerProcess(t, ctx)
+			awaitRun(t, ctx, reader, id, workflow.Waiting, "first review")
+			firstOutput := stop()
+			command("review", id, "review-1", "Priya")
+			command("review", id, "review-1", "Priya")
+
+			stopReplacement := startWorkerProcess(t, ctx)
+			awaitRun(t, ctx, reader, id, workflow.Waiting, "second review")
+			command("review", id, "review-2", "Alex")
+			awaitRun(t, ctx, reader, id, workflow.Completed, "")
+			replacementOutput := stopReplacement()
+			command("result", id)
+			if firstOutput != "Requested reviews for EXP-42\n" || replacementOutput != "Exported EXP-42\n" || result.String() != "Approved by Priya, then Alex\n" {
+				t.Fatalf("first worker: %q, replacement: %q, result: %q", firstOutput, replacementOutput, result.String())
+			}
+		})
+	}
+}
+
+// TestDatabaseQueueRecovery runs the same definition through Queue with a lost job and an exhausted step.
+func TestDatabaseQueueRecovery(t *testing.T) {
+	for _, driver := range databases {
+		t.Run(driver, func(t *testing.T) {
+			ctx := t.Context()
+			db := testDatabase(t, driver)
+			base := time.Unix(100, 0).UTC()
+			clock := workflow.Config{Clock: func() time.Time { return base }}
+			notices, exports := 0, 0
+			ledgerAvailable := false
+			actions := approval{
+				notify: func(context.Context, string) error { notices++; return nil },
+				export: func(context.Context, string) error {
+					exports++
+					if !ledgerAvailable {
+						return errors.New("ledger unavailable")
+					}
+					return nil
+				},
+			}
+			producer := queueEngine(t, db, clock, actions, true)
+			const id = "EXP-42"
+			require(t, producer.Start(ctx, id, approvalDefinition, id), nil)
+			if !t.Run("original worker", func(t *testing.T) {
+				_, adapter := queueWorker(t, queueEngine(t, db, clock, actions, false))
+				require(t, adapter.DispatchDue(ctx, 1), nil)
+				awaitRun(t, ctx, producer, id, workflow.Waiting, "first review")
+			}) {
+				return
+			}
+			require(t, reviews.Send(ctx, producer, id, "review-1", "Priya"), nil)
+			require(t, reviews.Send(ctx, producer, id, "review-1", "Priya"), nil)
+
+			transport, adapter := queueWorker(t, queueEngine(t, db, clock, actions, false))
+			var withheld []queue.Job
+			dropper, err := adapter.WithPublisher(func(_ context.Context, job queue.Job) error {
+				withheld = append(withheld, job)
+				return nil
+			})
+			require(t, err, nil)
+			require(t, dropper.DispatchDue(ctx, 1), nil)
+			if len(withheld) != 1 {
+				t.Fatalf("withheld jobs = %d, want 1", len(withheld))
+			}
+			require(t, adapter.DispatchDue(ctx, 1), nil)
+			pending, err := producer.Inspect(ctx, id)
+			require(t, err, nil)
+			if pending.WaitingFor != "first review" {
+				t.Fatalf("replacement published before reservation expired: %+v", pending)
+			}
+			base = base.Add(queueadapter.DefaultRedeliveryDelay)
+			require(t, adapter.DispatchDue(ctx, 1), nil)
+			awaitRun(t, ctx, producer, id, workflow.Waiting, "second review")
+			_, err = transport.WithContext(ctx).Dispatch(withheld[0])
+			require(t, err, nil)
+			require(t, reviews.Send(ctx, producer, id, "review-2", "Alex"), nil)
+			require(t, adapter.DispatchDue(ctx, 1), nil)
+			awaitRun(t, ctx, producer, id, workflow.Waiting, "export expense")
+			base = base.Add(approvalRetryDelay)
+			require(t, adapter.DispatchDue(ctx, 1), nil)
+			failed, err := producer.InspectRun(ctx, id)
+			require(t, err, nil)
+			exhausted := slices.ContainsFunc(failed.Checkpoints, func(step workflow.CheckpointSummary) bool {
+				return step.Name == "export expense" && step.Status == workflow.CheckpointExhausted && step.FailedAttempts == 2
+			})
+			if failed.Run.Status != workflow.Failed || !exhausted {
+				t.Fatalf("operator inspection did not show the exhausted step: %+v", failed)
+			}
+			ledgerAvailable = true
+			require(t, producer.RetryWithID(ctx, id, "ledger-restored"), nil)
+			require(t, adapter.DispatchDue(ctx, 1), nil)
+			var result []string
+			require(t, producer.Result(ctx, id, &result), nil)
+			if !slices.Equal(result, []string{"Priya", "Alex"}) || notices != 1 || exports != 3 {
+				t.Fatalf("result = %v, notifications = %d, attempts = %d", result, notices, exports)
+			}
+			removed, err := producer.Prune(ctx, base, 1)
+			require(t, err, nil)
+			if removed != 1 {
+				t.Fatalf("pruned %d runs, want 1", removed)
+			}
+			require(t, producer.Result(ctx, id, &result), workflow.ErrPurged)
+			require(t, producer.Start(ctx, id, approvalDefinition, id), workflow.ErrPurged)
+		})
+	}
+}
+
+// TestDatabaseCommandProcess enters execute in a replacement process from the tests above.
+func TestDatabaseCommandProcess(t *testing.T) {
+	if os.Getenv("WORKFLOW_DATABASE_WORKER_TEST") != "1" {
+		return
+	}
+	argument := slices.Index(os.Args, "--")
+	if argument < 0 {
+		t.Fatal("worker command arguments are missing")
+	}
+	os.Args = append([]string{os.Args[0]}, os.Args[argument+1:]...)
+	main()
+	os.Exit(0)
+}
+
+// startWorkerProcess stops the real command with the same signal a local worker receives.
+func startWorkerProcess(t *testing.T, ctx context.Context) func() string {
+	t.Helper()
+	self, err := os.Executable()
+	require(t, err, nil)
+	cmd := exec.CommandContext(ctx, self, "-test.run=^TestDatabaseCommandProcess$", "--", "work")
+	cmd.Env = append(os.Environ(), "WORKFLOW_DATABASE_WORKER_TEST=1")
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	require(t, cmd.Start(), nil)
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	stopped := false
+	stop := func() string {
+		t.Helper()
+		if !stopped {
+			stopped = true
+			signalErr := cmd.Process.Signal(os.Interrupt)
+			if waitErr := <-done; waitErr != nil || signalErr != nil {
+				t.Errorf("stop worker: %v, %v\n%s", signalErr, waitErr, stderr.String())
+			}
+		}
+		return stdout.String()
+	}
+	t.Cleanup(func() { stop() })
+	return stop
+}
+
+// awaitRun polls the persisted run rather than assuming a worker has made progress after a sleep.
+func awaitRun(t *testing.T, ctx context.Context, engine *workflow.Engine, id string, status workflow.Status, checkpoint string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	ticker := time.NewTicker(25 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		run, err := engine.Inspect(ctx, id)
+		if err == nil && run.Status == status && run.WaitingFor == checkpoint {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("waiting for %s at %q, last state %+v, error %v", status, checkpoint, run, err)
+		case <-ticker.C:
+		}
+	}
+}
+
+// queueEngine constructs a separate producer or worker connection for the same database.
+func queueEngine(t *testing.T, db database, clock workflow.Config, actions approval, migrate bool) *workflow.Engine {
+	t.Helper()
+	store, closeStore, err := db.open(t.Context(), migrate)
+	require(t, err, nil)
+	t.Cleanup(func() { require(t, closeStore(), nil) })
+	engine, err := workflow.New(store, clock)
+	require(t, err, nil)
+	require(t, workflow.RegisterResult(engine, approvalDefinition, actions.run), nil)
+	return engine
+}
+
+// queueWorker delivers jobs through the adapter's registered Queue handler.
+func queueWorker(t *testing.T, engine *workflow.Engine) (*queue.Queue, *queueadapter.Adapter) {
+	t.Helper()
+	transport, err := queue.NewSync()
+	require(t, err, nil)
+	adapter, err := queueadapter.New(engine, transport, "expense:advance")
+	require(t, err, nil)
+	adapter.Register()
+	require(t, transport.StartWorkers(t.Context()), nil)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		require(t, transport.Shutdown(ctx), nil)
+	})
+	return transport, adapter
+}
+
+// testDatabase gives every scenario its own file, schema, or database.
+func testDatabase(t *testing.T, driver string) database {
+	t.Helper()
+	ctx := t.Context()
+	if driver == "sqlite" {
+		return database{driver, filepath.Join(t.TempDir(), "workflow.db")}
+	}
+	name := "workflow_example_" + strings.ToLower(rand.Text())
+	if driver == "postgres" {
+		dsn := os.Getenv("WORKFLOW_TEST_POSTGRES_DSN")
+		if dsn == "" {
+			t.Skip("run make test-sql for PostgreSQL")
+		}
+		u, err := url.Parse(dsn)
+		require(t, err, nil)
+		fixtureSchema(t, ctx, "pgx", dsn, "SCHEMA", name, " CASCADE")
+		query := u.Query()
+		query.Set("search_path", name)
+		u.RawQuery = query.Encode()
+		return database{driver, u.String()}
+	}
+	dsn := os.Getenv("WORKFLOW_TEST_MYSQL_DSN")
+	if dsn == "" {
+		t.Skip("run make test-sql for MySQL")
+	}
+	config, err := mysql.ParseDSN(dsn)
+	require(t, err, nil)
+	fixtureSchema(t, ctx, "mysql", dsn, "DATABASE", name, "")
+	config.DBName = name
+	return database{driver, config.FormatDSN()}
+}
+
+// fixtureSchema removes only the uniquely named schema created for this test.
+func fixtureSchema(t *testing.T, ctx context.Context, driver, dsn, kind, name, suffix string) {
+	t.Helper()
+	pool, err := sql.Open(driver, dsn)
+	require(t, err, nil)
+	t.Cleanup(func() { require(t, pool.Close(), nil) })
+	_, err = pool.ExecContext(ctx, "CREATE "+kind+" "+name)
+	require(t, err, nil)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, err := pool.ExecContext(ctx, "DROP "+kind+" "+name+suffix)
+		require(t, err, nil)
+	})
+}
+
+// require keeps errors tied to the workflow operation that produced them.
+func require(t *testing.T, err, want error) {
+	t.Helper()
+	if !errors.Is(err, want) {
+		t.Fatalf("error = %v, want %v", err, want)
+	}
+}

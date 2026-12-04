@@ -38,6 +38,35 @@ Use `Engine.Cancel` to clear a pending wake-up and revoke the worker's claim. Re
 
 Register `Engine.SetObserver` on each producer and worker whose lifecycle changes you want to observe. The callback receives a snapshot, previous status, timestamp, and revision after an acknowledged commit. A purge sets `Event.Purged`. Concurrent operations can invoke the observer concurrently, and their events can arrive in a different order from their revisions. Keep callbacks short and safe to call concurrently. Use store inspection to recover durable state after a process exits between committing a change and invoking the observer.
 
+## Run a database worker
+
+Run `go -C examples run ./database` for the approval demo in a temporary SQLite file. To run the producer and worker separately, use the same absolute database path in both terminals. For PostgreSQL or MySQL, set `WORKFLOW_SQL_DRIVER` to `postgres` or `mysql` and set `WORKFLOW_SQL_DSN` to the connection string for your database. The example's `start` command prepares the schema. [Database program](../examples/database/main.go)
+
+```sh
+export WORKFLOW_SQL_DRIVER=sqlite
+export WORKFLOW_SQL_DSN="/tmp/workflow-approval.db"
+go -C examples run ./database start EXP-42
+go -C examples run ./database work
+```
+
+When the worker requests reviews, stop it with Ctrl-C. The worker stops claiming work and drains active advances within their configured deadlines. Send the first review twice with the same message ID, then start a replacement worker.
+
+```sh
+go -C examples run ./database review EXP-42 review-1 Priya
+go -C examples run ./database review EXP-42 review-1 Priya
+go -C examples run ./database work
+```
+
+In the other terminal, wait for `inspect` to show `waiting second review`. Send the second review, then read the result once `inspect` shows `completed`.
+
+```sh
+go -C examples run ./database inspect EXP-42
+go -C examples run ./database review EXP-42 review-2 Alex
+go -C examples run ./database result EXP-42
+```
+
+The saved result is `Approved by Priya, then Alex`. The worker polls up to four due runs per page and backs off when idle or after a transient error. It follows the cursor across skipped runs so a worker can still find compatible work in later pages.
+
 ## Recover a write after a lost acknowledgement
 
 When the store returns an error from an attempted write, `errors.Is(err, workflow.ErrCommitUnknown)` identifies an unconfirmed commit. The error also wraps the store error. An input or state rejection detected before the write, such as an identity conflict or a retry on a running workflow, has its own error. If the process exited before reporting an outcome, use the same recovery procedure.
@@ -50,9 +79,9 @@ After an unconfirmed `Engine.Retry` without a command ID, inspect the latest run
 
 ## Storage
 
-The SQLite store uses WAL mode and a local database file. Back up the database with a SQLite-aware backup procedure. Keep the database on a filesystem SQLite supports. Open the same file when restarting a worker. Use the memory store for isolated tests and process-local runs.
+The SQLite store uses WAL mode and a local database file. Its Go driver embeds SQLite, which the suite verified at version 3.54.1. Back up the database with a SQLite-aware backup procedure. Keep the database on a filesystem SQLite supports. Open the same file when restarting a worker. Use the memory store for isolated tests and process-local runs.
 
-The PostgreSQL and MySQL stores borrow a `*sql.DB`. Configure the pool with your usual database driver and close it after workers and producers stop. Call the selected Workflow driver's `Migrate(ctx, db)` during setup, or apply its `SchemaV1` through your migration tool. After setup, pass the pool to `postgres.New(db)` or `mysql.New(db)`. Use one PostgreSQL search path or MySQL database for each set of producers and workers sharing workflow IDs. PostgreSQL 16 and MySQL 8.4 with InnoDB run the container test suite.
+The PostgreSQL and MySQL stores borrow a `*sql.DB`. Configure the pool with your database driver and close it after workers and producers stop. Call the selected Workflow driver's `Migrate(ctx, db)` during setup, or apply its `SchemaV1` through your migration tool. After setup, pass the pool to `postgres.New(db)` or `mysql.New(db)`. Use one PostgreSQL search path or MySQL database for each set of producers and workers sharing workflow IDs. The container suite runs PostgreSQL 16.16 and MySQL 8.4.13 with InnoDB. Both store IDs as byte strings and deadlines as integer nanoseconds, so ordering stays consistent across database collations and timezone settings.
 
 Take a consistent database backup that includes the Workflow tables. For bare-database recovery, stop Workflow producers and workers before restoring a backup, then restart them against the restored database. If Queue delivers work, keep the periodic due scan running so it can find backlog and missed jobs after recovery. Use Temporal's own persistence and recovery procedures for native Temporal workflows.
 

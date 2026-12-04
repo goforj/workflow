@@ -19,6 +19,11 @@ func TestMemoryStoreContract(t *testing.T) {
 
 type brokenLoadStore struct{ workflow.Store }
 
+type deadlineOnlyStore struct {
+	workflow.Store
+	workflow.DueScanner
+}
+
 // Load simulates a store returning a record with the wrong state.
 func (s brokenLoadStore) Load(ctx context.Context, id string) (workflow.Record, error) {
 	record, err := s.Store.Load(ctx, id)
@@ -46,6 +51,10 @@ func TestMemorySharedStoreContract(t *testing.T) {
 	}
 	if err := CheckSharedStore(t.Context(), store, brokenLoadStore{store}); err != workflow.ErrUnsupported {
 		t.Fatalf("store without scanner: %v", err)
+	}
+	withoutRunScan := workflow.NewMemoryStore()
+	if err := CheckSharedStore(t.Context(), withoutRunScan, deadlineOnlyStore{withoutRunScan, withoutRunScan}); err != nil {
+		t.Fatal(err)
 	}
 }
 

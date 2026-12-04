@@ -13,6 +13,9 @@ func TestSQLiteIndexedDiscovery(t *testing.T) {
 	store, err := Open(ctx, filepath.Join(t.TempDir(), "plans.db"))
 	require(t, err, nil)
 	t.Cleanup(func() { require(t, store.Close(), nil) })
+	var version string
+	require(t, store.db.QueryRowContext(ctx, `SELECT sqlite_version()`).Scan(&version), nil)
+	t.Logf("SQLite %s", version)
 	_, err = store.db.ExecContext(ctx, `WITH RECURSIVE seq(n) AS (
 		VALUES (1) UNION ALL SELECT n + 1 FROM seq WHERE n < 10000
 	) INSERT INTO workflow_runs (id, revision, due_ns, state)
