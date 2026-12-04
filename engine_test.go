@@ -97,7 +97,11 @@ func TestWorkflowResumes(t *testing.T) {
 	if second.WaitingFor != "decision" {
 		t.Fatalf("second wait = %+v", second)
 	}
-	check(t, engine.Signal(ctx, "expense-24", "decision", outcome{true}), nil)
+	// begin engine-signal
+	if err := engine.Signal(ctx, "expense-24", "decision", outcome{Approved: true}); err != nil {
+		t.Fatal(err)
+	}
+	// end engine-signal
 	check(t, engine.Signal(ctx, "expense-24", "decision", outcome{true}), nil)
 	check(t, engine.Signal(ctx, "expense-24", "decision", outcome{false}), ErrConflict)
 	check(t, engine.Advance(ctx, "expense-24"), nil)

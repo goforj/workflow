@@ -20,9 +20,11 @@ type Invoice struct {
 
 // sendReminder waits for the invoice's grace period before sending the reminder.
 func sendReminder(run *workflow.Run, invoice Invoice) error {
+	// begin sleep-run
 	if err := run.Sleep("grace period", 24*time.Hour); err != nil {
 		return err
 	}
+	// end sleep-run
 	return run.Do("remind customer", func(context.Context) error {
 		_, err := fmt.Printf("Sent reminder for %s to %s\n", invoice.Number, invoice.Recipient)
 		// Sent reminder for INV-1042 to billing@example.com
@@ -46,19 +48,23 @@ func example(ctx context.Context) (err error) {
 	if err != nil {
 		return err
 	}
+	// begin register-workflow
 	if err := workflow.Register(engine, "invoice.reminder.v1", sendReminder); err != nil {
 		return err
 	}
+	// end register-workflow
 
 	q, err := queue.NewSync()
 	if err != nil {
 		return err
 	}
+	// begin queue-register
 	adapter, err := queueadapter.New(engine, q, "invoices:advance-reminder")
 	if err != nil {
 		return err
 	}
 	adapter.Register()
+	// end queue-register
 	if err := q.StartWorkers(ctx); err != nil {
 		return err
 	}
@@ -68,9 +74,11 @@ func example(ctx context.Context) (err error) {
 	if err := engine.Start(ctx, invoice.Number+":reminder", "invoice.reminder.v1", invoice); err != nil {
 		return err
 	}
+	// begin queue-dispatch
 	if err := adapter.DispatchDue(ctx, 10); err != nil {
 		return err
 	}
+	// end queue-dispatch
 
 	now = now.Add(24 * time.Hour)
 	return adapter.DispatchDue(ctx, 10)

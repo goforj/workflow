@@ -75,9 +75,13 @@ func TestDatabaseOperatorHistory(t *testing.T) {
 			emptyPage := false
 			endOfScan := false
 			for range history {
+				// begin search-runs
 				page, err := engine.SearchRuns(ctx, options)
-				require(t, err, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
 				unreadable = append(unreadable, page.Skipped...)
+				// end search-runs
 				for _, run := range page.Runs {
 					if run.Definition != options.Definition || run.Status != options.Status {
 						t.Fatalf("listing returned a run outside its filters: %+v", run)

@@ -47,11 +47,15 @@ func TestTypedSignalAwait(t *testing.T) {
 					}
 					check(t, approval.Send(ctx, engine, "run", decision{true}), nil)
 				}
+				// begin engine-due
 				due, err := engine.Due(ctx, 1)
-				check(t, err, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
 				if !reflect.DeepEqual(due, []string{"run"}) {
 					t.Fatalf("signal stranded the run: %v", due)
 				}
+				// end engine-due
 				check(t, engine.Advance(ctx, "run"), nil)
 			}
 			var got decision

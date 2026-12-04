@@ -17,8 +17,8 @@ type Vote struct {
 const votes = workflow.Inbox[Vote]("expense votes")
 
 // collectVotes waits for two votes and returns them in arrival order.
-// begin inbox-read
 func collectVotes(run *workflow.Run, _ string) ([]Vote, error) {
+	// begin inbox-read
 	first, err := votes.Next(run, "first vote")
 	if err != nil {
 		return nil, err
@@ -28,9 +28,8 @@ func collectVotes(run *workflow.Run, _ string) ([]Vote, error) {
 		return nil, err
 	}
 	return []Vote{first, second}, nil
+	// end inbox-read
 }
-
-// end inbox-read
 
 // main demonstrates a webhook arriving before the first worker pass and another waking the run.
 func main() {
@@ -46,6 +45,7 @@ func review(ctx context.Context) error {
 		return err
 	}
 	const id = "EXP-42"
+	// begin register-result
 	const definition = "expense.review.v1"
 	if err := workflow.RegisterResult(engine, definition, collectVotes); err != nil {
 		return err
@@ -53,6 +53,7 @@ func review(ctx context.Context) error {
 	if err := engine.Start(ctx, id, definition, id); err != nil {
 		return err
 	}
+	// end register-result
 	if err := votes.Send(ctx, engine, id, "vote-731", Vote{Reviewer: "Priya", Decision: "approved"}); err != nil {
 		return err
 	}
@@ -75,6 +76,7 @@ func review(ctx context.Context) error {
 	if err := engine.Advance(ctx, id); err != nil {
 		return err
 	}
+	// begin engine-result
 	var result []Vote
 	if err := engine.Result(ctx, id, &result); err != nil {
 		return err
@@ -84,6 +86,7 @@ func review(ctx context.Context) error {
 	}
 	// Priya approved EXP-42
 	// Alex approved EXP-42
+	// end engine-result
 	return nil
 }
 

@@ -22,7 +22,8 @@ func TestStartRecorder(t *testing.T) {
 	}
 	input["expense"] = 99
 	calls := recorder.Starts()
-	if len(calls) != 1 || calls[0].ID != "EXP-42" || calls[0].Definition != "approval.v1" || string(calls[0].Input) != `{"expense":42}` {
+	if len(calls) != 1 || calls[0].ID != "EXP-42" || calls[0].Definition != "approval.v1" ||
+		string(calls[0].Input) != `{"expense":42}` {
 		t.Fatalf("recorded calls = %+v", calls)
 	}
 	// end record-starts

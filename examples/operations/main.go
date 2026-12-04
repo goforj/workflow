@@ -18,7 +18,6 @@ type Invoice struct {
 
 // exportInvoice checkpoints the request before retrying the ledger export.
 func exportInvoice(send func(context.Context, Invoice, string) error) func(*workflow.Run, Invoice) error {
-	// begin retry-step
 	return func(run *workflow.Run, invoice Invoice) error {
 		if err := run.Do("record export request", func(context.Context) error {
 			_, err := fmt.Printf("Recorded export request for %s\n", invoice.Number)
@@ -27,15 +26,19 @@ func exportInvoice(send func(context.Context, Invoice, string) error) func(*work
 		}); err != nil {
 			return err
 		}
+		// begin retry-step
 		return run.Do("export invoice", func(ctx context.Context) error {
 			if invoice.AmountCents <= 0 {
 				return workflow.Permanent(errors.New("invoice total must be positive"))
 			}
 			step, _ := workflow.CurrentStep(ctx)
 			return send(ctx, invoice, step.Key)
-		}, workflow.WithRetry(3, time.Minute), workflow.WithTimeout(10*time.Second))
+		},
+			workflow.WithRetryBackoff(3, time.Minute, 2*time.Minute),
+			workflow.WithTimeout(10*time.Second),
+		)
+		// end retry-step
 	}
-	// end retry-step
 }
 
 // main recovers a failed invoice export and cancels another before it starts.
@@ -90,30 +93,30 @@ func example(ctx context.Context) error {
 	}
 	fmt.Printf("%s is %s for %s\n", waiting.ID, waiting.Status, waiting.WaitingFor)
 	// INV-1042 is waiting for export invoice
-	for range 2 {
-		now = now.Add(time.Minute)
+	for _, delay := range []time.Duration{time.Minute, 2 * time.Minute} {
+		now = now.Add(delay)
 		if err := engine.Advance(ctx, invoice.Number); err != nil {
 			return err
 		}
 	}
 
 	// begin list-runs
-	page, err := engine.ListRuns(ctx, workflow.ListOptions{Definition: "invoice.export.v1", Status: workflow.Failed})
+	page, err := engine.ListRuns(ctx, workflow.ListOptions{
+		Definition: "invoice.export.v1",
+		Status:     workflow.Failed,
+	})
 	if err != nil {
 		return err
 	}
+	// end list-runs
 	if len(page.Runs) != 1 {
 		return fmt.Errorf("expected one failed export, got %d", len(page.Runs))
 	}
-	// end list-runs
 
-	// begin inspect-retry
+	// begin inspect-revision
 	failed, err := engine.InspectRevision(ctx, page.Runs[0].ID)
 	if err != nil {
 		return err
-	}
-	if failed.Run.Status != workflow.Failed {
-		return fmt.Errorf("expected failed export, got %s", failed.Run.Status)
 	}
 	for _, checkpoint := range failed.Checkpoints {
 		if checkpoint.Status == workflow.CheckpointExhausted {
@@ -121,14 +124,19 @@ func example(ctx context.Context) error {
 			// export invoice exhausted 3 attempts
 		}
 	}
+	// end inspect-revision
+	if failed.Run.Status != workflow.Failed {
+		return fmt.Errorf("expected failed export, got %s", failed.Run.Status)
+	}
 	ledgerAvailable = true
+	// begin retry-run
 	if err := engine.RetryFailed(ctx, failed.Run.ID, failed.Revision, "ledger-restored"); err != nil {
 		return err
 	}
+	// end retry-run
 	if err := engine.Advance(ctx, failed.Run.ID); err != nil {
 		return err
 	}
-	// end inspect-retry
 	// begin purge-run
 	if err := engine.Purge(ctx, failed.Run.ID); err != nil {
 		return err

@@ -63,6 +63,7 @@ func example(ctx context.Context) error {
 
 // approveExpense requests a review before waiting for the decision.
 func approveExpense(run *workflow.Run, expenseID string) (string, error) {
+	// begin approval-request
 	// Do saves the completed step so reopening the run skips the request.
 	if err := run.Do("request review", func(context.Context) error {
 		_, err := fmt.Printf("Requested a review for %s\n", expenseID)
@@ -71,6 +72,7 @@ func approveExpense(run *workflow.Run, expenseID string) (string, error) {
 	}); err != nil {
 		return "", err
 	}
+	// end approval-request
 
 	status, err := decision.Await(run)
 	if err != nil {

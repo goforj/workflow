@@ -43,25 +43,25 @@ func diagnoseApproval(ctx context.Context, out io.Writer, sdk client.Client, tas
 }
 
 // findFailedApproval polls because Temporal updates its Visibility index asynchronously.
-// begin temporal-operator
 func findFailedApproval(ctx context.Context, runs *temporal.Client, taskQueue string) (temporal.ExecutionDetails, error) {
-	filter := temporal.ListOptions{
-		Definition: approvalDefinition,
-		TaskQueue:  taskQueue,
-		Status:     enums.WORKFLOW_EXECUTION_STATUS_FAILED,
-		PageSize:   1,
-	}
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
 
 	for {
-		page, err := runs.ListExecutions(ctx, filter)
+		// begin temporal-operator
+		page, err := runs.ListExecutions(ctx, temporal.ListOptions{
+			Definition: approvalDefinition,
+			TaskQueue:  taskQueue,
+			Status:     enums.WORKFLOW_EXECUTION_STATUS_FAILED,
+			PageSize:   1,
+		})
 		if err != nil {
 			return temporal.ExecutionDetails{}, err
 		}
 		if len(page.Executions) > 0 {
 			return runs.InspectExecution(ctx, page.Executions[0].Ref)
 		}
+		// end temporal-operator
 		select {
 		case <-ctx.Done():
 			return temporal.ExecutionDetails{}, ctx.Err()
@@ -69,8 +69,6 @@ func findFailedApproval(ctx context.Context, runs *temporal.Client, taskQueue st
 		}
 	}
 }
-
-// end temporal-operator
 
 // Output:
 // expenses.request-approval.v1: failed after 3 attempts

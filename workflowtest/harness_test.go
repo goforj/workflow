@@ -13,6 +13,7 @@ import (
 func TestHarnessDrivesSignalsAndDeadlines(t *testing.T) {
 	h := New(t)
 	err := workflow.RegisterResult(h.Engine(), "approval", func(run *workflow.Run, _ string) (string, error) {
+		// begin wait-decision
 		decision, received, err := workflow.Wait[string](run, "decision", time.Hour)
 		if err != nil {
 			return "", err
@@ -21,6 +22,7 @@ func TestHarnessDrivesSignalsAndDeadlines(t *testing.T) {
 			return "expired", nil
 		}
 		return decision, nil
+		// end wait-decision
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -42,6 +44,7 @@ func TestHarnessDrivesSignalsAndDeadlines(t *testing.T) {
 		t.Fatalf("completed run is waiting for %q", state.WaitingFor)
 	}
 
+	// begin travel-clock
 	expiring := h.Start("expense-43", "approval", "EXP-43")
 	h.Travel(time.Hour)
 	expiring.RequireStatus(workflow.Waiting)
@@ -50,6 +53,7 @@ func TestHarnessDrivesSignalsAndDeadlines(t *testing.T) {
 	if result != "expired" {
 		t.Fatalf("result = %q", result)
 	}
+	// end travel-clock
 }
 
 type failingTB struct{ testing.TB }

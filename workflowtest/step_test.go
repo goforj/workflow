@@ -28,10 +28,12 @@ func TestStubStepDrivesRetryAndWait(t *testing.T) {
 	const definition = workflow.Definition[int, int]("approval.v1")
 	quote := StubStep(h, "quote", StepOutcome[int]{Err: errors.New("provider unavailable")}, StepOutcome[int]{Value: 42})
 	h.require(definition.Register(h.Engine(), func(run *workflow.Run, expense int) (int, error) {
+		// begin checkpoint-result
 		value, err := workflow.Step(run, "quote", quote, workflow.WithRetry(2, time.Second))
 		if err != nil {
 			return 0, err
 		}
+		// end checkpoint-result
 		return expense + value, run.Sleep("confirm", time.Second)
 	}), "register definition")
 	run := StartDefinition(h, definition, "expense-42", 5)

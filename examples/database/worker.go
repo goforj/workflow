@@ -13,6 +13,7 @@ const workerLease = time.Minute
 
 // work delegates polling and draining to the same worker applications can use.
 func work(ctx context.Context, engine *workflow.Engine, logger *log.Logger) error {
+	// begin run-worker
 	worker, err := workflow.NewWorker(engine, workflow.WorkerConfig{
 		Concurrency: workerConcurrency,
 		Observe: func(event workflow.WorkerEvent) {
@@ -25,4 +26,5 @@ func work(ctx context.Context, engine *workflow.Engine, logger *log.Logger) erro
 		return err
 	}
 	return worker.Run(ctx)
+	// end run-worker
 }
