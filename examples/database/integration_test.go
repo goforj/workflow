@@ -207,18 +207,28 @@ func startWorkerProcess(t *testing.T, ctx context.Context) func() string {
 // awaitRun polls the persisted run rather than assuming a worker has made progress after a sleep.
 func awaitRun(t *testing.T, ctx context.Context, engine *workflow.Engine, id string, status workflow.Status, checkpoint string) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	awaitRunWithin(t, ctx, engine, id, status, checkpoint, 5*time.Second)
+}
+
+// awaitRunWithin lets a recovery test account for its worker lease before timing out.
+func awaitRunWithin(t *testing.T, ctx context.Context, engine *workflow.Engine, id string, status workflow.Status, checkpoint string, timeout time.Duration) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	ticker := time.NewTicker(25 * time.Millisecond)
 	defer ticker.Stop()
+	var last workflow.Snapshot
 	for {
 		run, err := engine.Inspect(ctx, id)
-		if err == nil && run.Status == status && run.WaitingFor == checkpoint {
-			return
+		if err == nil {
+			last = run
+			if run.Status == status && run.WaitingFor == checkpoint {
+				return
+			}
 		}
 		select {
 		case <-ctx.Done():
-			t.Fatalf("waiting for %s at %q, last state %+v, error %v", status, checkpoint, run, err)
+			t.Fatalf("waiting for run %q to reach %s at %q, last state %+v, error %v", id, status, checkpoint, last, err)
 		case <-ticker.C:
 		}
 	}

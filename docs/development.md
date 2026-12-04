@@ -6,6 +6,7 @@ Run the checks from the repository root.
 make modules-check check-format check-tidy check-generated
 make test-race vet test-integration test-coverage
 make test-sql
+make test-pilot
 make test-redis
 make test-temporal
 ```
@@ -13,6 +14,8 @@ make test-temporal
 `test-coverage` measures unit statements across all six runtime modules and requires 100%. `test-integration` exercises SQLite subprocess recovery, inbox and retention recovery after reopening, and Queue delivery. `test-sql` starts pinned PostgreSQL 16 and MySQL 8.4 containers. It runs the driver contracts and the same database worker, Queue recovery, and operator scenarios across all three SQL stores. The server stores also exercise a terminated database connection during a write. All three stores restore a parked run from a native backup. `test-redis` restarts a pinned persistent Redis service and checks retained delivery and recovery from a failed publication. The Temporal target starts one pinned Docker service for the approval example, process recovery, and the Queue worker interoperability test. The Queue interoperability module requires Go 1.27 because it tests Queue v0.3.2. The example runner executes each program and compares its output with the program's `Output` comment.
 
 Call `workflowtest.CheckStore(t.Context(), store)` with an empty disposable instance for the base contract. Use `workflowtest.CheckSharedStore` and `workflowtest.CheckSharedRetention` with independent connections to one disposable store for concurrency, key ordering, and stale retention candidates.
+
+`test-pilot` runs the expense approval against a disposable PostgreSQL primary and synchronous standby. It measures admission lag over mixed HTTP step latencies with retained runs. It kills a worker after the ledger acknowledges a write, promotes the standby, and starts a worker serving two definition versions. The test verifies the original decisions and a single ledger effect per idempotency key. It measures the fixture's recovery time so you can compare it with your deployment's targets.
 
 ## Release modules
 
