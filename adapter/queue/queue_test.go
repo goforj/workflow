@@ -3,6 +3,7 @@ package queueadapter
 import (
 	"context"
 	"errors"
+	"strconv"
 	"testing"
 	"time"
 
@@ -175,4 +176,88 @@ func TestDispatchFailure(t *testing.T) {
 	b, err := New(another, q, "missing:handler")
 	require(t, err, nil)
 	require(t, b.DispatchDue(ctx, 1), context.Canceled)
+}
+
+// TestDispatchDuePassesUnreadableRun verifies a scheduler can continue after a skipped page.
+func TestDispatchDuePassesUnreadableRun(t *testing.T) {
+	ctx := t.Context()
+	store := workflow.NewMemoryStore()
+	now := time.Unix(100, 0).UTC()
+	engine, err := workflow.New(store, workflow.Config{Clock: func() time.Time { return now }})
+	require(t, err, nil)
+	_, err = store.Create(ctx, workflow.Record{ID: "oldest", Revision: 1, DueAt: now.Add(-time.Second), State: []byte(`{"version":99}`)})
+	require(t, err, nil)
+	require(t, workflow.Register(engine, "review", func(*workflow.Run, int) error { return nil }), nil)
+	require(t, engine.Start(ctx, "healthy", "review", 0), nil)
+	transport, err := queue.NewSync()
+	require(t, err, nil)
+	adapter, err := New(engine, transport, "review:advance")
+	require(t, err, nil)
+	adapter.Register()
+	require(t, transport.StartWorkers(ctx), nil)
+	t.Cleanup(func() { require(t, transport.Shutdown(context.WithoutCancel(ctx)), nil) })
+
+	require(t, adapter.DispatchDue(ctx, 1), workflow.ErrStateVersion)
+	require(t, adapter.DispatchDue(ctx, 1), nil)
+	state, err := engine.Inspect(ctx, "healthy")
+	require(t, err, nil)
+	if state.Status != workflow.Completed {
+		t.Fatalf("unreadable row blocked healthy run: %+v", state)
+	}
+	record, err := store.Load(ctx, "oldest")
+	require(t, err, nil)
+	if record.Revision != 1 {
+		t.Fatalf("discovery rewrote unsupported state: %+v", record)
+	}
+	require(t, adapter.DispatchDue(ctx, 1), workflow.ErrStateVersion)
+}
+
+// TestDispatchDueLargeBatch preserves the caller's requested limit across store pages.
+func TestDispatchDueLargeBatch(t *testing.T) {
+	ctx := t.Context()
+	engine, err := workflow.New(workflow.NewMemoryStore(), workflow.Config{})
+	require(t, err, nil)
+	require(t, workflow.Register(engine, "review", func(*workflow.Run, int) error { return nil }), nil)
+	for index := range 201 {
+		require(t, engine.Start(ctx, strconv.Itoa(index), "review", index), nil)
+	}
+	transport, err := queue.NewSync()
+	require(t, err, nil)
+	t.Cleanup(func() { require(t, transport.Shutdown(context.WithoutCancel(ctx)), nil) })
+	adapter, err := New(engine, transport, "review:advance")
+	require(t, err, nil)
+	publishes := 0
+	adapter, err = adapter.WithPublisher(func(context.Context, queue.Job) error {
+		publishes++
+		return nil
+	})
+	require(t, err, nil)
+	require(t, adapter.DispatchDue(ctx, 201), nil)
+	if publishes != 201 {
+		t.Fatalf("published %d runs, want 201", publishes)
+	}
+}
+
+type failingDueScanner struct {
+	*workflow.MemoryStore
+	err error
+}
+
+// ScanDue simulates a paged store returning a database error.
+func (s failingDueScanner) ScanDue(context.Context, time.Time, workflow.DueCursor, int, func(workflow.Record) error) error {
+	return s.err
+}
+
+// TestDispatchDueScanError surfaces discovery failures before publishing.
+func TestDispatchDueScanError(t *testing.T) {
+	ctx := t.Context()
+	want := errors.New("due query interrupted")
+	engine, err := workflow.New(failingDueScanner{MemoryStore: workflow.NewMemoryStore(), err: want}, workflow.Config{})
+	require(t, err, nil)
+	transport, err := queue.NewSync()
+	require(t, err, nil)
+	t.Cleanup(func() { require(t, transport.Shutdown(context.WithoutCancel(ctx)), nil) })
+	adapter, err := New(engine, transport, "review:advance")
+	require(t, err, nil)
+	require(t, adapter.DispatchDue(ctx, 1), want)
 }

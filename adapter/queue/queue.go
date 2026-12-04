@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 
 	"github.com/goforj/queue"
 	"github.com/goforj/workflow"
@@ -16,6 +17,9 @@ type Adapter struct {
 	queue   *queue.Queue
 	jobType string
 	publish func(context.Context, queue.Job) error
+
+	scanMu sync.Mutex
+	after  workflow.DueCursor
 }
 
 // New binds the caller-owned queue and engine to an application-specific job type.
@@ -38,9 +42,7 @@ func (a *Adapter) WithPublisher(publish func(context.Context, queue.Job) error) 
 	if publish == nil {
 		return nil, workflow.ErrInvalid
 	}
-	copy := *a
-	copy.publish = publish
-	return &copy, nil
+	return &Adapter{engine: a.engine, queue: a.queue, jobType: a.jobType, publish: publish}, nil
 }
 
 // Register binds the job handler on worker processes before they start consuming.
@@ -61,15 +63,21 @@ type advancePayload struct {
 	RunID string `json:"run_id"`
 }
 
-// DispatchDue submits one batch of due runs. Call it periodically to recover
-// pending runs even when a queue delivery is lost. A repeated job can safely
-// reach another worker while the first one holds a claim.
+// DispatchDue submits one batch of due runs. With a paged store, each call
+// continues the deadline scan so an unreadable run does not block later work.
+// Call it periodically to recover from missed or duplicate deliveries.
 func (a *Adapter) DispatchDue(ctx context.Context, limit int) error {
-	ids, err := a.engine.Due(ctx, limit)
+	if limit < 1 {
+		return workflow.ErrInvalid
+	}
+	ids, skipped, err := a.due(ctx, limit)
 	if err != nil {
 		return err
 	}
 	var dispatchErrors []error
+	for _, issue := range skipped {
+		dispatchErrors = append(dispatchErrors, fmt.Errorf("skip due workflow %q: %w", issue.ID, issue.Err))
+	}
 	for _, id := range ids {
 		if err := ctx.Err(); err != nil {
 			return errors.Join(append(dispatchErrors, err)...)
@@ -80,4 +88,35 @@ func (a *Adapter) DispatchDue(ctx context.Context, limit int) error {
 		}
 	}
 	return errors.Join(dispatchErrors...)
+}
+
+// due advances only the scan cursor under the lock. Publishing can block or
+// call application code, and an unsuccessful publish remains due next scan.
+func (a *Adapter) due(ctx context.Context, limit int) ([]string, []workflow.DueIssue, error) {
+	a.scanMu.Lock()
+	defer a.scanMu.Unlock()
+	var ids []string
+	var skipped []workflow.DueIssue
+	after := a.after
+	for remaining := limit; remaining > 0; {
+		page, err := a.engine.ListDue(ctx, workflow.DueOptions{After: after, PageSize: min(remaining, 200)})
+		if errors.Is(err, workflow.ErrUnsupported) {
+			ids, err := a.engine.Due(ctx, limit)
+			return ids, nil, err
+		}
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, run := range page.Runs {
+			ids = append(ids, run.ID)
+		}
+		skipped = append(skipped, page.Skipped...)
+		after = page.Next
+		if after.DueAt.IsZero() {
+			break
+		}
+		remaining -= len(page.Runs) + len(page.Skipped)
+	}
+	a.after = after
+	return ids, skipped, nil
 }

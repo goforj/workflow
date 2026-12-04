@@ -552,9 +552,8 @@ func TestCheckpointReadFailure(t *testing.T) {
 	check(t, e.Advance(t.Context(), "run"), storeErr)
 }
 
-// TestUnavailableDefinitionDoesNotBlockTheDueList keeps a missing registration
-// from occupying the oldest slot until an operator repairs it.
-func TestUnavailableDefinitionDoesNotBlockTheDueList(t *testing.T) {
+// TestUnavailableDefinitionLeavesRunEligible protects mixed-version workers.
+func TestUnavailableDefinitionLeavesRunEligible(t *testing.T) {
 	ctx := t.Context()
 	store := NewMemoryStore()
 	producer, _ := testEngine(t, store)
@@ -565,9 +564,24 @@ func TestUnavailableDefinitionDoesNotBlockTheDueList(t *testing.T) {
 	worker, _ := testEngine(t, store)
 	check(t, Register(worker, "available", func(*Run, int) error { return nil }), nil)
 	check(t, worker.Advance(ctx, "a"), ErrDefinition)
-	ids, err := worker.Due(ctx, 1)
-	check(t, err, nil)
-	if !reflect.DeepEqual(ids, []string{"b"}) {
-		t.Fatalf("available run is blocked: %v", ids)
+	state := assertStatus(t, producer, "a", Pending)
+	if !state.DueAt.Equal(producer.now()) {
+		t.Fatalf("incompatible worker moved the deadline to %s", state.DueAt)
 	}
+	page, err := worker.ListDue(ctx, DueOptions{RegisteredOnly: true, PageSize: 1})
+	check(t, err, nil)
+	if len(page.Runs) != 0 || len(page.Skipped) != 1 || page.Skipped[0].ID != "a" || page.Next.ID != "a" {
+		t.Fatalf("incompatible definition page = %+v", page)
+	}
+	check(t, page.Skipped[0].Err, ErrDefinition)
+	page, err = worker.ListDue(ctx, DueOptions{RegisteredOnly: true, PageSize: 1, After: page.Next})
+	check(t, err, nil)
+	if len(page.Runs) != 1 || page.Runs[0].ID != "b" || page.Next != (DueCursor{}) {
+		t.Fatalf("available run is blocked: %+v", page)
+	}
+
+	check(t, worker.Advance(ctx, "b"), nil)
+	check(t, producer.Advance(ctx, "a"), nil)
+	assertStatus(t, producer, "a", Completed)
+	assertStatus(t, producer, "b", Completed)
 }

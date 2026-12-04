@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"time"
@@ -38,6 +39,8 @@ var (
 	ErrLeaseLost = errors.New("workflow: worker lease lost")
 	// ErrState indicates that persisted state cannot be read by this version.
 	ErrState = errors.New("workflow: invalid or unsupported persisted state")
+	// ErrStateVersion indicates that the run was written by a newer engine.
+	ErrStateVersion = fmt.Errorf("%w: newer state version", ErrState)
 
 	errSuspended      = errors.New("workflow: run suspended")
 	errResultEncoding = errors.New("workflow: result encoding failed")
@@ -231,8 +234,8 @@ func snapshot(record Record, state runState) Snapshot {
 	}
 }
 
-// Due lists runs a worker can advance now, including expired worker claims.
-// A worker still claims each run independently when it calls Advance.
+// Due lists scheduled run IDs, including expired worker claims. Use ListDue
+// to page through unreadable records or filter for this worker's definitions.
 func (e *Engine) Due(ctx context.Context, limit int) ([]string, error) {
 	if limit < 1 {
 		return nil, ErrInvalid
@@ -327,6 +330,10 @@ func (e *Engine) Advance(ctx context.Context, id string) error {
 	if record.DueAt.IsZero() || record.DueAt.After(now) {
 		return nil
 	}
+	handle := e.definition(state.Definition)
+	if handle == nil {
+		return ErrDefinition
+	}
 	record.DueAt = now.Add(e.lease)
 	previous := state.Status
 	state.Status = Running
@@ -337,11 +344,6 @@ func (e *Engine) Advance(ctx context.Context, id string) error {
 		return err
 	}
 	e.emit(ctx, record, state, previous)
-
-	handle := e.definition(state.Definition)
-	if handle == nil {
-		return ErrDefinition
-	}
 
 	work, cancel := context.WithTimeout(ctx, e.lease)
 	defer cancel()
@@ -419,7 +421,21 @@ func (e *Engine) load(ctx context.Context, id string) (Record, runState, error) 
 // decodeState checks the persisted format before interpreting the engine's fields.
 func decodeState(record Record) (runState, error) {
 	var state runState
-	if err := json.Unmarshal(record.State, &state); err != nil || state.Version < stateVersion || state.Version > inboxStateVersion {
+	if err := json.Unmarshal(record.State, &state); err != nil {
+		// A newer schema can change field types. Read just the version to
+		// distinguish a newer record from a corrupt supported record.
+		var header struct {
+			Version int `json:"version"`
+		}
+		if json.Unmarshal(record.State, &header) == nil && header.Version > inboxStateVersion {
+			return runState{}, ErrStateVersion
+		}
+		return runState{}, ErrState
+	}
+	if state.Version > inboxStateVersion {
+		return runState{}, ErrStateVersion
+	}
+	if state.Version < stateVersion {
 		return runState{}, ErrState
 	}
 	return state, nil

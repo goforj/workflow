@@ -129,6 +129,37 @@ func (s *MemoryStore) Finished(ctx context.Context, through time.Time, limit int
 
 // Due orders work consistently with persistent stores so tests observe the same priority.
 func (s *MemoryStore) Due(ctx context.Context, through time.Time, limit int) ([]string, error) {
+	matches, err := s.dueRecords(ctx, through, DueCursor{}, limit)
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]string, len(matches))
+	for i, record := range matches {
+		ids[i] = record.ID
+	}
+	return ids, nil
+}
+
+// ScanDue enumerates an ordered page while leaving the visitor outside the lock.
+func (s *MemoryStore) ScanDue(ctx context.Context, through time.Time, after DueCursor, limit int, visit func(Record) error) error {
+	matches, err := s.dueRecords(ctx, through, after, limit)
+	if err != nil {
+		return err
+	}
+	for _, record := range matches {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		record.State = bytes.Clone(record.State)
+		if err := visit(record); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// dueRecords copies records under the lock. Their state bytes remain immutable in the store.
+func (s *MemoryStore) dueRecords(ctx context.Context, through time.Time, after DueCursor, limit int) ([]Record, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -139,7 +170,8 @@ func (s *MemoryStore) Due(ctx context.Context, through time.Time, limit int) ([]
 	defer s.mu.Unlock()
 	var matches []Record
 	for _, record := range s.records {
-		if !record.DueAt.IsZero() && !record.DueAt.After(through) {
+		position := DueCursor{DueAt: record.DueAt, ID: record.ID}
+		if !position.DueAt.IsZero() && !position.DueAt.After(through) && position.after(after) {
 			matches = append(matches, record)
 		}
 	}
@@ -149,12 +181,7 @@ func (s *MemoryStore) Due(ctx context.Context, through time.Time, limit int) ([]
 		}
 		return matches[i].DueAt.Before(matches[j].DueAt)
 	})
-	matches = matches[:min(limit, len(matches))]
-	ids := make([]string, len(matches))
-	for i, record := range matches {
-		ids[i] = record.ID
-	}
-	return ids, nil
+	return matches[:min(limit, len(matches))], nil
 }
 
 // Scan visits runs in ID order for operator listing. It releases the store lock

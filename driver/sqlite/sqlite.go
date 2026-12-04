@@ -37,6 +37,7 @@ type Store struct {
 
 var _ workflow.Store = (*Store)(nil)
 var _ workflow.RunScanner = (*Store)(nil)
+var _ workflow.DueScanner = (*Store)(nil)
 
 var createMu sync.Mutex
 
@@ -170,15 +171,43 @@ func (s *Store) Due(ctx context.Context, through time.Time, limit int) ([]string
 	return ids, rows.Err()
 }
 
+// ScanDue uses the deadline index to resume past the previous page's last run.
+func (s *Store) ScanDue(ctx context.Context, through time.Time, after workflow.DueCursor, limit int, visit func(workflow.Record) error) error {
+	if limit < 1 {
+		return workflow.ErrInvalid
+	}
+	due, err := deadline(through)
+	if err != nil {
+		return err
+	}
+	previous, err := deadline(after.DueAt)
+	if err != nil {
+		return err
+	}
+	query := `SELECT id, revision, due_ns, state FROM workflow_runs WHERE due_ns <= ?`
+	args := []any{due}
+	if previous.Valid {
+		query += ` AND (due_ns, id) > (?, ?)`
+		args = append(args, previous, after.ID)
+	}
+	query += ` ORDER BY due_ns, id LIMIT ?`
+	return s.visitRecords(ctx, visit, query, append(args, limit)...)
+}
+
 // Scan streams a page in primary-key order without loading all run payloads
 // into memory. The visitor must avoid calling back into this store.
 func (s *Store) Scan(ctx context.Context, afterID string, limit int, visit func(workflow.Record) error) error {
 	if limit < 1 {
 		return workflow.ErrInvalid
 	}
-	rows, err := s.db.QueryContext(ctx, `
+	return s.visitRecords(ctx, visit, `
 		SELECT id, revision, due_ns, state FROM workflow_runs WHERE id > ?
 		ORDER BY id LIMIT ?`, afterID, limit)
+}
+
+// visitRecords decodes the fields shared by due scans and operator listing.
+func (s *Store) visitRecords(ctx context.Context, visit func(workflow.Record) error, query string, args ...any) error {
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return err
 	}
