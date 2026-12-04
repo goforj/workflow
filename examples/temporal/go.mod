@@ -3,8 +3,8 @@ module github.com/goforj/workflow/examples/temporal
 go 1.26.0
 
 require (
-	github.com/goforj/workflow v0.1.0
-	github.com/goforj/workflow/driver/temporal v0.1.0
+	github.com/goforj/workflow v0.1.0-rc.4
+	github.com/goforj/workflow/driver/temporal v0.1.0-rc.4
 	go.temporal.io/api v1.62.12
 	go.temporal.io/sdk v1.45.0
 )
