@@ -7,6 +7,11 @@ version=${1:-}
 target=$(mktemp -d "${TMPDIR:-/tmp}/workflow-release-check.XXXXXX")
 trap 'rm -rf "$target"' EXIT HUP INT TERM
 export GOWORK=off
+# Resolve the selected Go toolchain before isolating the module cache. Go's
+# downloaded toolchains can have read-only directories even with -modcacherw.
+go_root=$(go env GOROOT)
+export PATH="$go_root/bin:$PATH"
+export GOTOOLCHAIN=local
 export GOFLAGS=-modcacherw
 export GOMODCACHE="$target/modcache"
 
