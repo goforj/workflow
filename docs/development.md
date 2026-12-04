@@ -48,4 +48,4 @@ The runtime requires Go 1.26 or newer. CI uses the minimum and the stable Go too
 
 The engine reads persisted state versions 1 through 6. Roll out a compatible reader everywhere before using a write that raises the state version. A database backup alone cannot undo application effects issued after it. Test restores with the original run IDs and the external system's idempotency records. [Replay rollout and rollback](runtime.md#deploy-workflow-changes)
 
-The audit records test loads, service interruptions, and the limits of each runtime. Before setting a production SLO, measure your payloads, retry and timer distribution, retained run count, Queue topology, and database failover configuration. [Readiness audit](audit.md)
+Before setting a production SLO, measure your payloads, retry and timer distribution, retained run count, Queue topology, and database failover configuration.

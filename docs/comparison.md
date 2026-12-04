@@ -29,4 +29,4 @@ The embedded path is for checkpointed, sequential business flows. Keep one-shot 
 
 Use the native SDK when an application needs Query or Update handlers, Schedules, child workflows, Continue-As-New, or Activity heartbeats. These features work alongside `temporal.New` on the same SDK client. Authenticate HTTP callbacks and stage application writes and workflow submissions in a transaction outbox at the application boundary. [Tested intake example](../examples/intake/intake_test.go)
 
-The production audit records reproduced gaps, operating constraints, and release checks. [Production readiness audit](audit.md) · [Embedded runtime contract](runtime.md) · [Temporal operator guide](temporal.md)
+See the runtime guides for setup, deployment, and recovery. [Embedded runtime](runtime.md) · [Temporal driver](temporal.md)

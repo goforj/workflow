@@ -1,6 +1,6 @@
 # Complete Workflow's SQL stores
 
-Deliver SQLite, PostgreSQL, and MySQL as first-class stores for the embedded Workflow engine. Run the same Go workflow definition and recovery scenario on all three. An application can run a worker against its database or use the Queue adapter for delivery. Applications with Temporal workers use the native Temporal driver. [Workflow library audit](audit.md)
+Deliver SQLite, PostgreSQL, and MySQL as first-class stores for the embedded Workflow engine. Run the same Go workflow definition and recovery scenario on all three. An application can run a worker against its database or use the Queue adapter for delivery. Applications with Temporal workers use the native Temporal driver.
 
 ## Track progress
 
@@ -42,7 +42,7 @@ Mark an item complete when its implementation and acceptance check both pass. Re
 
 ## Verification log
 
-- Baseline `b1567b4` has working SQLite recovery and green hosted CI. The audit ran SQL probes on PostgreSQL 16.16 and MySQL 8.4.13. Those probes established byte ordering, exact integer storage, and one-winner revision updates. Both driver implementations and their end-to-end checks are pending. [Audit evidence](audit.md#verification)
+- Baseline `b1567b4` has working SQLite recovery and green hosted CI. Baseline SQL probes ran on PostgreSQL 16.16 and MySQL 8.4.13. Those probes established byte ordering, exact integer storage, and one-winner revision updates. Both driver implementations and their end-to-end checks are pending.
 - Re-ran the unsupported-definition and unreadable-due-row probes with the race detector on `b1567b4`. Both reproduced the audit findings. This confirms the starting behavior for the first recovery fix.
 - In `18dacbb`, workers check definition eligibility before a claim. Memory and SQLite support paged due scans that report unreadable rows. The Queue adapter follows the same scan across polls. The integration target covers independent SQLite connections and Queue delivery past an unreadable row.
 - Go 1.26 passed `make modules-check check-format check-tidy check-generated vet test-race test-integration test-coverage` with 1,228 of 1,228 unit statements covered.
