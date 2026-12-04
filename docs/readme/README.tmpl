@@ -8,11 +8,11 @@ Write long-running business processes as Go functions. Workflow saves named step
 
 <p align="center"><a href="LICENSE"><img src="docs/assets/license.svg" alt="MIT license"></a> <img src="docs/assets/status.svg" alt="Unreleased"> <img src="docs/assets/go-version.svg" alt="Go 1.26 or newer"></p>
 
-<a name="quick-start"></a>
+<a name="examples"></a>
 
-## Examples
+## Quick start
 
-Runnable programs are in the [examples directory](examples).
+Start an approval in memory, then try resuming one from SQLite. [Runnable quickstarts](examples#quick-start)
 
 <a name="stores-and-workers"></a>
 

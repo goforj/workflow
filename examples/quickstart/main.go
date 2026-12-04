@@ -1,5 +1,3 @@
-// begin quickstart
-
 package main
 
 import (
@@ -10,96 +8,68 @@ import (
 	"github.com/goforj/workflow"
 )
 
-// Expense identifies the expense and who can approve it.
-type Expense struct {
-	ID       string
-	Reviewer string
-}
+const approval = workflow.Definition[string, string]("expense-approval.v1")
+const decision = workflow.Signal[string]("decision")
 
-// Decision is the approval endpoint's reply.
-type Decision struct {
-	Approved bool
-}
-
-const approval = workflow.Signal[Decision]("approval")
-
-// main starts an expense approval, delivers the signal, and advances the run again.
+// main runs an expense approval from start to finish.
 func main() {
-	ctx := context.Background()
+	if err := example(context.Background()); err != nil {
+		log.Fatal(err)
+	}
+}
 
-	// Keep runs and checkpoints in memory for this single-process example.
+// example advances the run once before and once after sending the decision.
+func example(ctx context.Context) error {
 	engine, err := workflow.New(workflow.NewMemoryStore(), workflow.Config{})
 	if err != nil {
-		log.Fatal(err)
+		return err
+	}
+	if err := approval.Register(engine, approveExpense); err != nil {
+		return err
 	}
 
-	// The definition name tells the engine which function to call on each advance.
-	if err := workflow.Register(engine, "expense-approval", func(run *workflow.Run, expense Expense) error {
-		// Do records a checkpoint after the notification succeeds.
-		if err := run.Do("request approval", func(context.Context) error {
-			_, err := fmt.Printf("Requested approval for %s from %s\n", expense.ID, expense.Reviewer)
-			// Requested approval for EXP-42 from Priya
-			return err
-		}); err != nil {
-			return err
-		}
-
-		// Return the error from Await so the engine can park the run and free the worker.
-		decision, err := approval.Await(run)
-		if err != nil {
-			return err
-		}
-		if !decision.Approved {
-			return fmt.Errorf("approval declined for %s", expense.ID)
-		}
-		return nil
-	}); err != nil {
-		log.Fatal(err)
+	const runID = "approval-42"
+	if _, err := approval.Start(ctx, engine, runID, "EXP-42"); err != nil {
+		return err
 	}
 
-	expense := Expense{ID: "EXP-42", Reviewer: "Priya"}
-	// Start saves the expense under a run ID the approval endpoint can use later.
-	if err := engine.Start(ctx, expense.ID, "expense-approval", expense); err != nil {
-		log.Fatal(err)
+	// Advance runs until the workflow waits for a decision.
+	if err := engine.Advance(ctx, runID); err != nil {
+		return err
 	}
-
-	// This first worker pass sends the notification and reaches the approval wait.
-	if err := engine.Advance(ctx, expense.ID); err != nil {
-		log.Fatal(err)
-	}
-	state, err := engine.Inspect(ctx, expense.ID)
+	state, err := engine.Inspect(ctx, runID)
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
-	fmt.Printf("%s is %s for %s\n", expense.ID, state.Status, state.WaitingFor)
-	// EXP-42 is waiting for approval
+	fmt.Printf("Approval is %s for a %s\n", state.Status, state.WaitingFor)
+	// Approval is waiting for a decision
 
-	// The approval endpoint sends the same typed signal the workflow is waiting for.
-	if err := approval.Send(ctx, engine, expense.ID, Decision{Approved: true}); err != nil {
-		log.Fatal(err)
+	// An application can send this signal from its approval endpoint.
+	if err := decision.Send(ctx, engine, runID, "approved"); err != nil {
+		return err
 	}
-
-	// Advance calls the function from the top. Do skips the completed
-	// notification, and Await reads the stored signal.
-	if err := engine.Advance(ctx, expense.ID); err != nil {
-		log.Fatal(err)
+	if err := engine.Advance(ctx, runID); err != nil {
+		return err
 	}
-
-	// Check the stored status because Advance can succeed even if the workflow fails.
-	state, err = engine.Inspect(ctx, expense.ID)
+	result, err := approval.Result(ctx, engine, runID)
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
-	if state.Status != workflow.Completed {
-		log.Fatalf("expected completed, got %s", state.Status)
-	}
-	fmt.Printf("Approved %s\n", expense.ID)
-	// Approved EXP-42
+	fmt.Println(result)
+	// EXP-42: approved
+	return nil
 }
 
-// end quickstart
+// approveExpense returns the decision the reviewer sent for this expense.
+func approveExpense(run *workflow.Run, expenseID string) (string, error) {
+	// Return Await's error so the engine can park the run and free the worker.
+	status, err := decision.Await(run)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%s: %s", expenseID, status), nil
+}
 
 // Output:
-// Requested approval for EXP-42 from Priya
-// EXP-42 is waiting for approval
-// Approved EXP-42
+// Approval is waiting for a decision
+// EXP-42: approved
