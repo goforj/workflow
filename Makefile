@@ -58,10 +58,10 @@ check-format: ## Check Go formatting across all modules.
 modules-check: ## Verify that every module appears in the manifest.
 	@scripts/check-modules.sh
 
-generate: ## Generate the README from the runnable examples.
+generate: ## Generate the README from its source template.
 	go -C docs run ./readme
 
-check-generated: ## Check that the README matches the template and example.
+check-generated: ## Check that the README matches its source template.
 	go -C docs run ./readme -check
 
 release-plan: ## Print root and nested module tags for VERSION=v0.1.0.
