@@ -2,8 +2,10 @@ package workflowtest
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/goforj/workflow"
 )
@@ -44,5 +46,33 @@ func TestMemorySharedStoreContract(t *testing.T) {
 	}
 	if err := CheckSharedStore(t.Context(), store, brokenLoadStore{store}); err != workflow.ErrUnsupported {
 		t.Fatalf("store without scanner: %v", err)
+	}
+}
+
+// TestMemorySharedRetentionContract runs the same retention checks as persistent stores.
+func TestMemorySharedRetentionContract(t *testing.T) {
+	store := workflow.NewMemoryStore()
+	if err := CheckSharedRetention(t.Context(), store, store); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckSharedRetention(t.Context(), store, brokenLoadStore{store}); err != workflow.ErrUnsupported {
+		t.Fatalf("store without retention: %v", err)
+	}
+}
+
+// TestRetentionFixtureErrors keeps a failed selection from running a competing write.
+func TestRetentionFixtureErrors(t *testing.T) {
+	store := workflow.NewMemoryStore()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	reader := selectionHook{retainedStore: store, after: func() error {
+		t.Fatal("ran selection hook after canceled read")
+		return nil
+	}}
+	if _, err := reader.Finished(ctx, time.Now(), 1); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled selection: %v", err)
+	}
+	if err := checkRetryDuringPrune(t.Context(), nil, store, time.Now()); !errors.Is(err, workflow.ErrInvalid) {
+		t.Fatalf("missing fixture store: %v", err)
 	}
 }

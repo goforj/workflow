@@ -1,6 +1,8 @@
 # classification module-directory
 published .
 published driver/sqlite
+published driver/postgres
+published driver/mysql
 published driver/temporal
 published adapter/queue
 tooling docs

@@ -81,8 +81,9 @@ type Snapshot struct {
 }
 
 // Config controls how long one worker can advance a run. A zero Lease uses one
-// minute. A custom Clock must be safe for concurrent use, return nonzero times,
-// and agree across workers sharing the same store.
+// minute. Clock defaults to the process wall clock. Producers and workers
+// sharing a store need synchronized clocks. A custom Clock must be safe for
+// concurrent use and return nonzero times on the same time scale.
 type Config struct {
 	Lease time.Duration
 	Clock func() time.Time

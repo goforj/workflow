@@ -24,6 +24,9 @@ jobs:
           go-version: ${{ matrix.go-version }}
           cache-dependency-path: '**/go.sum'
       - run: make modules-check check-format check-tidy check-generated vet test-race test-integration test-coverage
+      - name: Test against PostgreSQL and MySQL
+        if: matrix.go-version == 'stable'
+        run: make test-sql
       - name: Test against Temporal
         if: matrix.go-version == 'stable'
         run: make test-temporal

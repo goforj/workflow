@@ -132,8 +132,12 @@ For an example that reopens a database before delivering the decision, run `go -
 | --- | --- |
 | `github.com/goforj/workflow` | Run the engine and use the in-memory store for tests. |
 | `github.com/goforj/workflow/driver/sqlite` | Keep runs in a local SQLite file across process restarts. |
+| `github.com/goforj/workflow/driver/postgres` | Share runs between workers through PostgreSQL. |
+| `github.com/goforj/workflow/driver/mysql` | Share runs between workers through MySQL. |
 | `github.com/goforj/workflow/adapter/queue` | Use GoForj Queue workers to advance embedded workflows. |
 | `github.com/goforj/workflow/driver/temporal` | Start and control native Temporal workflows. |
+
+The PostgreSQL and MySQL stores borrow a `*sql.DB`. Install the schema with the driver's `Migrate` function or apply `SchemaV1` through your migration tool. [SQL store setup](docs/runtime.md#storage)
 
 Register the workflow definitions each worker can advance. A standalone worker can poll `ListDue` with `RegisteredOnly` and call `Advance` on each candidate. With the Queue adapter, call `Register` before starting workers and run `DispatchDue` periodically from a scheduler. Schedulers sharing the workflow store reserve one publication attempt per due run for 30 seconds by default. After that window, a subsequent scan can rediscover a missed delivery. Run the Queue example with `go -C examples run ./queue`. [Queue worker example](examples/queue/main.go)
 
@@ -581,6 +585,7 @@ if len(calls) != 1 || calls[0].ID != "EXP-42" || calls[0].Definition != "approva
 ```sh
 make test
 make test-race
+make test-sql
 make test-temporal
 make vet
 make generate

@@ -4,7 +4,7 @@ export GOWORK := off
 MODULES := $(shell awk '$$1 == "published" || $$1 == "tooling" { print $$2 }' scripts/module-manifest.txt)
 PUBLISHED := $(shell awk '$$1 == "published" { print $$2 }' scripts/module-manifest.txt)
 
-.PHONY: help test test-race test-integration test-temporal test-coverage vet tidy check-tidy check-format modules-check generate check-generated release-plan release-check
+.PHONY: help test test-race test-integration test-sql test-temporal test-coverage vet tidy check-tidy check-format modules-check generate check-generated release-plan release-check
 
 help: ## Show available commands.
 	@awk 'BEGIN {FS = ":.*## "} /^[a-z-]+:.*## / {printf "  %-18s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -16,9 +16,12 @@ test-race: ## Run all tests and examples with the race detector.
 	@set -e; for module in $(MODULES); do go -C "$$module" test -race ./...; done
 
 test-integration: ## Run SQLite recovery, retention, and Queue worker tests.
-	go -C driver/sqlite test -count=1 -run '^TestSQLite(RecoversProcessExit|RetryAcrossReopen|InboxSurvivesReopen|PruneAfterReopen|DueScanAcrossConnections|SharedStoreContract)$$' ./...
+	go -C driver/sqlite test -count=1 -run '^TestSQLite(RecoversProcessExit|RetryAcrossReopen|InboxSurvivesReopen|PruneAfterReopen|DueScanAcrossConnections|SharedStoreContract|SharedRetentionContract|ClockBoundaries|ResumesPreviousStateVersions)$$' ./...
 	go -C adapter/queue test -count=1 -run '^Test(Adapter(AdvancesAndResumes|WakesInbox)|DispatchDuePassesUnreadableRun)$$' ./...
 	go -C examples test -count=1 -run '^TestQueue(RecoversSQLiteWorkflow|ReservationsAcrossSQLiteSchedulers)$$' .
+
+test-sql: ## Run the shared store contract against PostgreSQL and MySQL containers.
+	@sh scripts/test-sql.sh
 
 test-temporal: ## Run the native approval example and worker recovery against real Temporal.
 	@scripts/test-temporal.sh

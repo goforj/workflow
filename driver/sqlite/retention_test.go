@@ -18,6 +18,19 @@ func TestPortableStoreContract(t *testing.T) {
 	require(t, workflowtest.CheckStore(t.Context(), store), nil)
 }
 
+// TestSQLiteSharedRetentionContract checks retry and pruning from independent connections.
+func TestSQLiteSharedRetentionContract(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "retention-contract.db")
+	first, err := Open(ctx, path)
+	require(t, err, nil)
+	t.Cleanup(func() { require(t, first.Close(), nil) })
+	second, err := Open(ctx, path)
+	require(t, err, nil)
+	t.Cleanup(func() { require(t, second.Close(), nil) })
+	require(t, workflowtest.CheckSharedRetention(ctx, first, second), nil)
+}
+
 // TestSQLitePruneAfterReopen verifies retention metadata and ID reservations survive reopening.
 func TestSQLitePruneAfterReopen(t *testing.T) {
 	ctx := t.Context()

@@ -9,19 +9,40 @@ import (
 	"github.com/goforj/workflow"
 )
 
-// CheckSharedStore checks visibility, deadline ordering, and competing revisions
+// CheckSharedStore checks visibility, scan ordering, and competing revisions
 // through two connections to one empty disposable store. The reader must
-// implement workflow.DueScanner. Discard the store after this check.
+// implement workflow.DueScanner and workflow.RunScanner. Discard the store after this check.
 func CheckSharedStore(ctx context.Context, first, second workflow.Store) error {
-	scanner, ok := second.(workflow.DueScanner)
+	scanner, ok := second.(interface {
+		workflow.DueScanner
+		workflow.RunScanner
+	})
 	if !ok {
 		return workflow.ErrUnsupported
 	}
 	boundary := time.Date(2026, 12, 3, 19, 22, 49, 11, time.UTC)
 	return errors.Join(
 		checkDeadlineVisibility(ctx, first, second, scanner, boundary),
+		checkRunScan(ctx, scanner),
 		checkCompetingUpdates(ctx, first, second, boundary),
 		checkCanceledCalls(ctx, first, second, scanner, boundary),
+	)
+}
+
+// checkRunScan resumes an operator scan through a binary primary key.
+func checkRunScan(ctx context.Context, scanner workflow.RunScanner) error {
+	var first, later []string
+	firstErr := scanner.Scan(ctx, "", 2, func(record workflow.Record) error {
+		first = append(first, record.ID)
+		return nil
+	})
+	laterErr := scanner.Scan(ctx, "a\x00b", 10, func(record workflow.Record) error {
+		later = append(later, record.ID)
+		return nil
+	})
+	return errors.Join(
+		expectStore("scan first runs by ID", first, firstErr, []string{"a", "a\x00b"}, nil),
+		expectStore("scan runs past a binary cursor", later, laterErr, []string{"future", "parked", "z", "é"}, nil),
 	)
 }
 
