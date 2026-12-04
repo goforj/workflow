@@ -14,19 +14,23 @@ Write long-running business processes as Go functions. Workflow saves named step
 
 Runnable programs are in the [examples directory](examples).
 
-## Stores and workers
+<a name="stores-and-workers"></a>
 
-| Store | When to use it |
-| :--- | :--- |
-| [Memory](store.go) | Isolated tests in one process. |
-| [SQLite](driver/sqlite) | Durable runs on one host. |
-| [PostgreSQL](driver/postgres) | Durable runs shared by workers. |
-| [MySQL](driver/mysql) | Durable runs shared by workers. |
+## Drivers
 
-[Store setup](docs/runtime.md#storage)
+<table>
+<thead><tr><th align="left" width="135">Driver</th><th align="left">Role</th><th align="left">Verified with</th></tr></thead>
+<tbody>
+<tr><td><img src="docs/assets/driver-icons/memory.svg" width="22" height="22" alt="" align="absmiddle">&nbsp;<a href="store.go"><strong>Memory</strong></a></td><td>In-process test store</td><td>Contract tests</td></tr>
+<tr><td><img src="docs/assets/driver-icons/sqlite.svg" width="22" height="22" alt="" align="absmiddle">&nbsp;<a href="driver/sqlite"><strong>SQLite</strong></a></td><td>Local durable store</td><td>3.54.1</td></tr>
+<tr><td><img src="docs/assets/driver-icons/postgresql.svg" width="22" height="22" alt="" align="absmiddle">&nbsp;<a href="driver/postgres"><strong>PostgreSQL</strong></a></td><td>Shared durable store</td><td>16.16</td></tr>
+<tr><td><img src="docs/assets/driver-icons/mysql.svg" width="22" height="22" alt="" align="absmiddle">&nbsp;<a href="driver/mysql"><strong>MySQL</strong></a></td><td>Shared durable store</td><td>8.4.13</td></tr>
+<tr><td><img src="docs/assets/driver-icons/temporal.svg" width="22" height="22" alt="" align="absmiddle">&nbsp;<a href="driver/temporal"><strong>Temporal</strong></a></td><td>Native workflow runtime</td><td>Server 1.31.2</td></tr>
+<tr><td><img src="docs/assets/driver-icons/queue.svg" width="22" height="22" alt="" align="absmiddle">&nbsp;<a href="adapter/queue"><strong>GoForj Queue</strong></a></td><td>Queue delivery adapter</td><td>Redis 7.4.12</td></tr>
+</tbody>
+</table>
 
-- **Database worker.** Use `NewWorker` to poll the store for due runs. [Worker setup](docs/runtime.md#run-a-database-worker)
-- **GoForj Queue.** Deliver due runs to existing Queue workers. [Queue adapter](adapter/queue)
+Use `NewWorker` for database polling or send due runs through GoForj Queue. [Store setup](docs/runtime.md#storage) · [Database workers](docs/runtime.md#run-a-database-worker) · [Queue scheduling](docs/runtime.md#scheduling-and-recovery)
 
 ## Temporal
 
