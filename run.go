@@ -10,18 +10,19 @@ import (
 // Run represents one worker's attempt to advance a workflow. Call workflow
 // operations in order from the registered function's goroutine.
 type Run struct {
-	engine    *Engine
-	ctx       context.Context
-	id        string
-	claim     int64
-	deadline  time.Time
-	initial   runState
-	used      map[string]struct{}
-	park      suspension
-	storeErr  error
-	checking  bool
-	replayed  int
-	replayErr error
+	engine     *Engine
+	ctx        context.Context
+	id         string
+	claim      int64
+	deadline   time.Time
+	initial    runState
+	used       map[string]struct{}
+	park       suspension
+	storeErr   error
+	checking   bool
+	replayed   int
+	replayErr  error
+	badMessage *MessageFailure
 }
 
 // ID returns the durable run identifier across advances and retries.
@@ -84,7 +85,7 @@ func waitForSignal[T any](r *Run, name string, timeout time.Duration) (value T, 
 		return value, false, err
 	}
 	if err := json.Unmarshal(raw, &value); err != nil {
-		return value, false, r.replayMismatch(name, ErrState)
+		return value, false, r.messageMismatch(MessageFailure{Kind: CheckpointSignal, Name: name, Checkpoint: name})
 	}
 	return value, true, nil
 }

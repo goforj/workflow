@@ -99,6 +99,7 @@ type Engine struct {
 
 	mu           sync.RWMutex
 	definitions  map[string]definition
+	messages     map[string]map[messageKey]MessageSchema
 	observer     Observer
 	stepObserver func(StepEvent)
 }
@@ -109,24 +110,26 @@ type definition struct {
 }
 
 type runState struct {
-	Version       int                     `json:"version"`
-	Definition    string                  `json:"definition"`
-	Input         json.RawMessage         `json:"input"`
-	Status        Status                  `json:"status"`
-	Claim         int64                   `json:"claim,omitempty"`
-	Wait          suspension              `json:"wait"`
-	Failure       string                  `json:"failure,omitempty"`
-	Result        json.RawMessage         `json:"result,omitempty"`
-	Purged        bool                    `json:"purged,omitempty"`
-	History       map[string]historyEntry `json:"history,omitempty"`
-	Signals       map[string]signal       `json:"signals,omitempty"`
-	Inboxes       map[string]inboxState   `json:"inboxes,omitempty"`
-	DispatchUntil *time.Time              `json:"dispatch_until,omitempty"`
-	RetryIDs      map[string]struct{}     `json:"retry_ids,omitempty"`
-	RetryTargets  map[string]int64        `json:"retry_targets,omitempty"`
-	Order         []string                `json:"order,omitempty"`
-	Guarded       bool                    `json:"guarded,omitempty"`
-	ClaimLosses   int                     `json:"claim_losses,omitempty"`
+	Version        int                     `json:"version"`
+	Definition     string                  `json:"definition"`
+	Input          json.RawMessage         `json:"input"`
+	Status         Status                  `json:"status"`
+	Claim          int64                   `json:"claim,omitempty"`
+	Wait           suspension              `json:"wait"`
+	Failure        string                  `json:"failure,omitempty"`
+	FailureStep    *string                 `json:"failure_step,omitempty"`
+	MessageFailure *MessageFailure         `json:"message_failure,omitempty"`
+	Result         json.RawMessage         `json:"result,omitempty"`
+	Purged         bool                    `json:"purged,omitempty"`
+	History        map[string]historyEntry `json:"history,omitempty"`
+	Signals        map[string]signal       `json:"signals,omitempty"`
+	Inboxes        map[string]inboxState   `json:"inboxes,omitempty"`
+	DispatchUntil  *time.Time              `json:"dispatch_until,omitempty"`
+	RetryIDs       map[string]struct{}     `json:"retry_ids,omitempty"`
+	RetryTargets   map[string]int64        `json:"retry_targets,omitempty"`
+	Order          []string                `json:"order,omitempty"`
+	Guarded        bool                    `json:"guarded,omitempty"`
+	ClaimLosses    int                     `json:"claim_losses,omitempty"`
 }
 
 type signal struct {
@@ -295,6 +298,9 @@ func (e *Engine) Signal(ctx context.Context, id, name string, input any) error {
 		if terminal(state.Status) {
 			return false, ErrClosed
 		}
+		if err := e.validateMessage(state.Definition, CheckpointSignal, name, value); err != nil {
+			return false, err
+		}
 		if len(state.Signals) >= maxEntries {
 			return false, ErrLimit
 		}
@@ -392,24 +398,12 @@ func (e *Engine) retry(ctx context.Context, id, commandID string, revision int64
 				state.Version = max(state.Version, guardedStateVersion)
 			}
 		}
+		resetFailedStep(state)
 		state.Status = Pending
 		state.Failure = ""
+		state.FailureStep = nil
+		state.MessageFailure = nil
 		state.ClaimLosses = 0
-		if state.Guarded {
-			// Earlier failures can be outcomes the workflow handled to reach later checkpoints.
-			if len(state.Order) != 0 {
-				name := state.Order[len(state.Order)-1]
-				if entry := state.History[name]; entry.Retry != nil {
-					state.History[name] = historyEntry{Kind: entry.Kind, Active: true}
-				}
-			}
-		} else {
-			for name, entry := range state.History {
-				if entry.Retry != nil {
-					delete(state.History, name)
-				}
-			}
-		}
 		record.DueAt = e.now().UTC()
 		return true, nil
 	})
@@ -465,9 +459,12 @@ func (e *Engine) Advance(ctx context.Context, id string) error {
 		initial: runState{History: state.History, Inboxes: state.Inboxes, Guarded: state.Guarded, Order: state.Order},
 		used:    make(map[string]struct{}),
 	}
-	result, failure := invoke(handle, run, state.Input)
+	result, failure, failedStep := invoke(handle, run, state.Input)
+	var badMessage *MessageFailure
 	if run.checkReplayEnd() != nil {
 		failure = "workflow checkpoint replay mismatch"
+		failedStep = ""
+		badMessage = run.badMessage
 	}
 	if context.Cause(work) == ErrLeaseLost {
 		return ErrLeaseLost
@@ -485,6 +482,10 @@ func (e *Engine) Advance(ctx context.Context, id string) error {
 		case failure != "":
 			state.Status = Failed
 			state.Failure = failure
+			if state.Guarded {
+				state.FailureStep = &failedStep
+			}
+			state.MessageFailure = badMessage
 		case run.park.Name != "":
 			state.Status = Waiting
 			state.Wait = run.park
@@ -501,7 +502,7 @@ func (e *Engine) Advance(ctx context.Context, id string) error {
 
 // invoke distinguishes application failures from a normal suspension and keeps
 // application error text and panic values out of persisted state.
-func invoke(handle func(*Run, json.RawMessage) (json.RawMessage, error), run *Run, input json.RawMessage) (result json.RawMessage, failure string) {
+func invoke(handle func(*Run, json.RawMessage) (json.RawMessage, error), run *Run, input json.RawMessage) (result json.RawMessage, failure, failedStep string) {
 	defer func() {
 		if recover() != nil {
 			failure = "workflow panicked"
@@ -510,22 +511,27 @@ func invoke(handle func(*Run, json.RawMessage) (json.RawMessage, error), run *Ru
 	result, err := handle(run, input)
 	switch {
 	case err == nil:
-		return result, ""
+		return result, "", ""
 	case errors.Is(err, errSuspended):
-		return nil, ""
+		return nil, "", ""
 	case errors.Is(err, errStepTimeout):
-		return nil, "step timeout must be shorter than the worker lease"
+		failure = "step timeout must be shorter than the worker lease"
 	case errors.Is(err, ErrPermanent):
-		return nil, "step failed permanently"
+		failure = "step failed permanently"
 	case errors.Is(err, ErrAttemptsExhausted):
-		return nil, "step attempts exhausted"
+		failure = "step attempts exhausted"
 	case errors.Is(err, ErrReplay):
-		return nil, "workflow checkpoint replay mismatch"
+		failure = "workflow checkpoint replay mismatch"
 	case errors.Is(err, errResultEncoding):
-		return nil, "workflow result could not be stored"
+		failure = "workflow result could not be stored"
 	default:
-		return nil, "workflow returned an error"
+		failure = "workflow returned an error"
 	}
+	var step *checkpointFailure
+	if errors.As(err, &step) {
+		failedStep = step.name
+	}
+	return nil, failure, failedStep
 }
 
 // definition reads the process-local registration without locking user code.

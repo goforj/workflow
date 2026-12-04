@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -533,19 +534,26 @@ func TestRetryFailedPreservesAnEarlierHandledFailure(t *testing.T) {
 		if !errors.Is(err, ErrStepFailed) {
 			return 0, err
 		}
-		return 42, r.Do("export via fallback", func(context.Context) error {
+		err = r.Do("export via fallback", func(context.Context) error {
 			exported++
 			if !ready {
 				return errors.New("ledger unavailable")
 			}
 			return nil
 		})
+		if err != nil {
+			return 0, fmt.Errorf("could not export: %w", err)
+		}
+		return 42, nil
 	}), nil)
 	_, err := definition.Start(ctx, e, "run", 0)
 	check(t, err, nil)
 	check(t, e.Advance(ctx, "run"), nil)
 	before, err := e.InspectRevision(ctx, "run")
 	check(t, err, nil)
+	if before.FailedStep != "export via fallback" {
+		t.Fatalf("terminal step = %q", before.FailedStep)
+	}
 	ready = true
 	check(t, e.RetryFailed(ctx, "run", before.Revision, "ledger-restored"), nil)
 	check(t, e.CheckReplay(ctx, "run"), nil)

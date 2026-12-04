@@ -2,13 +2,78 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/goforj/workflow"
 )
+
+// TestDatabaseRetryPreservesHandledFailure verifies guarded recovery across independent connections.
+func TestDatabaseRetryPreservesHandledFailure(t *testing.T) {
+	for _, driver := range databases {
+		t.Run(driver, func(t *testing.T) {
+			ctx := t.Context()
+			db := testDatabase(t, driver)
+			store, closeStore, err := db.open(ctx, true)
+			require(t, err, nil)
+			t.Cleanup(func() { require(t, closeStore(), nil) })
+			e, err := workflow.New(store, workflow.Config{})
+			require(t, err, nil)
+			const definition = workflow.Definition[string, float64]("review.test.v1")
+			const decision = workflow.Signal[int]("decision.v1")
+			require(t, e.RegisterMessages(string(definition), decision.Schema()), nil)
+			calls := 0
+			handler := func(badResult bool) func(*workflow.Run, string) (float64, error) {
+				return func(run *workflow.Run, _ string) (float64, error) {
+					result, err := decision.Await(run)
+					if err != nil {
+						return 0, err
+					}
+					err = run.Do("optional notification", func(context.Context) error {
+						calls++
+						return errors.New("notification unavailable")
+					})
+					if !errors.Is(err, workflow.ErrStepFailed) {
+						return 0, err
+					}
+					if badResult {
+						return math.NaN(), nil
+					}
+					return float64(result), nil
+				}
+			}
+			require(t, definition.Register(e, handler(true)), nil)
+			_, err = definition.Start(ctx, e, "repair-result", "expense")
+			require(t, err, nil)
+			require(t, e.Signal(ctx, "repair-result", string(decision), "1"), workflow.ErrInvalid)
+			require(t, decision.Send(ctx, e, "repair-result", 1), nil)
+			require(t, e.Advance(ctx, "repair-result"), nil)
+
+			second, closeSecond, err := db.open(ctx, false)
+			require(t, err, nil)
+			t.Cleanup(func() { require(t, closeSecond(), nil) })
+			replacement, err := workflow.New(second, workflow.Config{})
+			require(t, err, nil)
+			require(t, definition.Register(replacement, handler(false)), nil)
+			view, err := replacement.InspectRevision(ctx, "repair-result")
+			require(t, err, nil)
+			if view.Run.Status != workflow.Failed || view.FailedStep != "" {
+				t.Fatalf("result encoding failure = %+v", view)
+			}
+			require(t, replacement.RetryFailed(ctx, "repair-result", view.Revision, "result-fixed"), nil)
+			require(t, replacement.Advance(ctx, "repair-result"), nil)
+			result, err := definition.Result(ctx, replacement, "repair-result")
+			require(t, err, nil)
+			if result != 1 || calls != 1 {
+				t.Fatalf("result = %v, handled step calls = %d", result, calls)
+			}
+		})
+	}
+}
 
 // TestDatabaseOperatorHistory exercises status and definition filters and bounded pruning through each store.
 func TestDatabaseOperatorHistory(t *testing.T) {

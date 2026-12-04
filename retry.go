@@ -90,15 +90,66 @@ type stepRetry struct {
 	Deadline   bool          `json:"attempt_deadline,omitempty"`
 }
 
+type checkpointFailure struct {
+	name string
+	err  error
+}
+
+// Error preserves the public failure category's message.
+func (failure *checkpointFailure) Error() string { return failure.err.Error() }
+
+// Unwrap exposes the stored failure category to errors.Is.
+func (failure *checkpointFailure) Unwrap() error { return failure.err }
+
+// stepFailure preserves sentinel identity for legacy registrations.
+func (r *Run) stepFailure(name string, err error) error {
+	if !r.initial.Guarded {
+		return err
+	}
+	return &checkpointFailure{name: name, err: err}
+}
+
+// resetFailedStep retains handled outcomes when terminal failure provenance is known.
+func resetFailedStep(state *runState) {
+	if state.FailureStep != nil {
+		name := *state.FailureStep
+		if entry := state.History[name]; entry.Retry != nil {
+			state.History[name] = historyEntry{Kind: entry.Kind, Active: true}
+		}
+		return
+	}
+
+	// Older records can identify some run-level failures from their persisted category alone.
+	switch state.Failure {
+	case "workflow result could not be stored", "workflow checkpoint replay mismatch",
+		"workflow panicked", "worker lease repeatedly expired", "step timeout must be shorter than the worker lease":
+		return
+	}
+	if state.Guarded {
+		if len(state.Order) != 0 {
+			name := state.Order[len(state.Order)-1]
+			if entry := state.History[name]; entry.Retry != nil {
+				state.History[name] = historyEntry{Kind: entry.Kind, Active: true}
+			}
+		}
+		return
+	}
+	for name, entry := range state.History {
+		if entry.Retry != nil {
+			delete(state.History, name)
+		}
+	}
+}
+
 // stepRetry keeps the retry policy stable once a failed attempt has committed.
 func (r *Run) stepRetry(name string, entry historyEntry, options []StepOption) (stepRetry, error) {
 	if entry.Retry != nil {
 		retry := *entry.Retry
 		if retry.Permanent {
-			return stepRetry{}, retry.permanentError()
+			return stepRetry{}, r.stepFailure(name, retry.permanentError())
 		}
 		if retry.Failures >= retry.Attempts {
-			return stepRetry{}, retry.exhausted()
+			return stepRetry{}, r.stepFailure(name, retry.exhausted())
 		}
 		if retry.Next.After(r.engine.now()) {
 			r.park = suspension{Name: name, Deadline: retry.Next}
@@ -197,10 +248,10 @@ func (r *Run) retryStep(name, kind string, retry stepRetry, cause error) error {
 		return err
 	}
 	if retry.Permanent {
-		return retry.permanentError()
+		return r.stepFailure(name, retry.permanentError())
 	}
 	if retry.Next.IsZero() {
-		return retry.exhausted()
+		return r.stepFailure(name, retry.exhausted())
 	}
 	r.park = suspension{Name: name, Deadline: retry.Next}
 	return errSuspended

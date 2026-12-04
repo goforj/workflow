@@ -4,10 +4,146 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"reflect"
 	"testing"
 	"time"
 )
+
+// TestRetryFailedReadsOlderProvenance preserves the recovery behavior of ambiguous records.
+func TestRetryFailedReadsOlderProvenance(t *testing.T) {
+	for _, fixture := range []struct {
+		id      string
+		history map[string]historyEntry
+		order   []string
+		active  bool
+	}{
+		{id: "no-checkpoint"},
+		{id: "completed", history: map[string]historyEntry{"step": {Kind: "action"}}, order: []string{"step"}},
+		{id: "failed", history: map[string]historyEntry{"step": {Kind: "action", Retry: &stepRetry{Attempts: 1, Failures: 1}}},
+			order: []string{"step"}, active: true},
+	} {
+		t.Run(fixture.id, func(t *testing.T) {
+			ctx := t.Context()
+			e, _ := testEngine(t, NewMemoryStore())
+			record := Record{ID: fixture.id}
+			state := runState{Version: guardedStateVersion, Definition: "legacy.v1", Status: Failed, Guarded: true,
+				Failure: "workflow returned an error", Order: fixture.order, History: fixture.history}
+			created, err := e.persist(ctx, record, state, nil)
+			check(t, err, nil)
+			if !created {
+				t.Fatal("could not write older state fixture")
+			}
+			check(t, e.RetryFailed(ctx, fixture.id, 1, "retry"), nil)
+			_, after, err := e.load(ctx, fixture.id)
+			check(t, err, nil)
+			if after.Status != Pending || after.History["step"].Active != fixture.active {
+				t.Fatalf("recovered state = %+v", after)
+			}
+		})
+	}
+}
+
+// TestRetryFailedPreservesHandledLastStep verifies output repair with current and older state.
+func TestRetryFailedPreservesHandledLastStep(t *testing.T) {
+	for _, fixture := range []string{"current", "legacy-record"} {
+		t.Run(fixture, func(t *testing.T) {
+			ctx := t.Context()
+			store := NewMemoryStore()
+			e, _ := testEngine(t, store)
+			const definition = Definition[int, float64]("test.v1")
+			calls := 0
+			output := math.NaN()
+			check(t, definition.Register(e, func(run *Run, _ int) (float64, error) {
+				err := run.Do("optional side effect", func(context.Context) error {
+					calls++
+					return errors.New("optional service returned an error")
+				})
+				if !errors.Is(err, ErrStepFailed) {
+					return 0, err
+				}
+				return output, nil
+			}), nil)
+			_, err := definition.Start(ctx, e, "run", 0)
+			check(t, err, nil)
+			check(t, e.Advance(ctx, "run"), nil)
+			view, err := e.InspectRevision(ctx, "run")
+			check(t, err, nil)
+			if view.Run.Failure != "workflow result could not be stored" || view.FailedStep != "" {
+				t.Fatalf("failure = %+v", view)
+			}
+			if fixture == "legacy-record" {
+				record, state, err := e.load(ctx, "run")
+				check(t, err, nil)
+				state.FailureStep = nil
+				ok, err := e.persist(ctx, record, state, nil)
+				check(t, err, nil)
+				if !ok {
+					t.Fatal("could not write older state fixture")
+				}
+				view.Revision++
+			}
+			output = 42
+			check(t, e.RetryFailed(ctx, "run", view.Revision, "result-repaired"), nil)
+			check(t, e.Advance(ctx, "run"), nil)
+			result, err := definition.Result(ctx, e, "run")
+			check(t, err, nil)
+			if calls != 1 || result != 42 {
+				t.Fatalf("handled step called %d times, result = %v", calls, result)
+			}
+		})
+	}
+}
+
+// TestRetryFailedCanParkBeforeLaterCheckpoints preserves later outcomes when the causal step backs off.
+func TestRetryFailedCanParkBeforeLaterCheckpoints(t *testing.T) {
+	ctx := t.Context()
+	e, now := testEngine(t, NewMemoryStore())
+	const definition = Definition[int, int]("test.v1")
+	calls, saved := 0, 0
+	check(t, definition.Register(e, func(run *Run, _ int) (int, error) {
+		cause := run.Do("first", func(context.Context) error {
+			calls++
+			switch calls {
+			case 1:
+				return Permanent(errors.New("operator action required"))
+			case 2:
+				return errors.New("service still recovering")
+			default:
+				return nil
+			}
+		}, WithRetry(2, time.Second))
+		if cause != nil && !errors.Is(cause, ErrPermanent) {
+			return 0, cause
+		}
+		if err := run.Do("record incident", func(context.Context) error {
+			saved++
+			return nil
+		}); err != nil {
+			return 0, err
+		}
+		return 42, cause
+	}), nil)
+	_, err := definition.Start(ctx, e, "run", 0)
+	check(t, err, nil)
+	check(t, e.Advance(ctx, "run"), nil)
+	view, err := e.InspectRevision(ctx, "run")
+	check(t, err, nil)
+	if view.FailedStep != "first" {
+		t.Fatalf("terminal step = %q", view.FailedStep)
+	}
+	check(t, e.RetryFailed(ctx, "run", view.Revision, "service-restored"), nil)
+	check(t, e.CheckReplay(ctx, "run"), nil)
+	check(t, e.Advance(ctx, "run"), nil)
+	assertStatus(t, e, "run", Waiting)
+	now.Add(int64(time.Second))
+	check(t, e.Advance(ctx, "run"), nil)
+	result, err := definition.Result(ctx, e, "run")
+	check(t, err, nil)
+	if calls != 3 || saved != 1 || result != 42 {
+		t.Fatalf("causal step ran %d times, later step ran %d times, result = %d", calls, saved, result)
+	}
+}
 
 // TestDurableStepRetry preserves delays, successful checkpoints, and attempt counts.
 func TestDurableStepRetry(t *testing.T) {

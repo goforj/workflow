@@ -68,6 +68,8 @@ func (e *Engine) InspectRun(ctx context.Context, id string) (RunDetails, error) 
 }
 
 // RunRevision contains a consistent operator view and the revision used by RetryFailed.
+// FailedStep identifies a recorded step that caused the failure. BadMessage
+// identifies an incompatible delivery when a guarded workflow could not replay it.
 type RunRevision struct {
 	RunDetails
 	Revision     int64
@@ -75,6 +77,8 @@ type RunRevision struct {
 	Guarded      bool
 	Overdue      time.Duration
 	StepFailures map[string]StepFailureCode
+	FailedStep   string
+	BadMessage   *MessageFailure
 }
 
 // InspectRevision reads the operator view and revision in one store read.
@@ -114,7 +118,12 @@ func (e *Engine) InspectRevision(ctx context.Context, id string) (RunRevision, e
 	if !record.DueAt.IsZero() {
 		overdue = max(0, e.now().Sub(record.DueAt))
 	}
-	return RunRevision{RunDetails: details, Revision: record.Revision, ClaimLosses: state.ClaimLosses, Guarded: state.Guarded, Overdue: overdue, StepFailures: failures}, nil
+	var failedStep string
+	if state.FailureStep != nil {
+		failedStep = *state.FailureStep
+	}
+	return RunRevision{RunDetails: details, Revision: record.Revision, ClaimLosses: state.ClaimLosses,
+		Guarded: state.Guarded, Overdue: overdue, StepFailures: failures, FailedStep: failedStep, BadMessage: state.MessageFailure}, nil
 }
 
 // summarizeCheckpoint exposes only the operation status recorded by the engine.

@@ -2,12 +2,18 @@ package workflow
 
 import (
 	"context"
+	"reflect"
 	"time"
 )
 
 // Signal names a message and gives its sender and receiver the same Go type.
 // Keep the name and its payload encoding stable while runs use it.
 type Signal[T any] string
+
+// Schema returns this signal's payload contract for Engine.RegisterMessages.
+func (s Signal[T]) Schema() MessageSchema {
+	return MessageSchema{key: messageKey{kind: CheckpointSignal, name: string(s)}, payload: reflect.TypeFor[T]()}
+}
 
 // Send delivers a value through the caller's workflow client. The client's
 // backend defines signal deduplication and buffering.

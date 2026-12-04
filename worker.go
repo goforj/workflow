@@ -2,17 +2,23 @@ package workflow
 
 import (
 	"context"
+	"errors"
 	"sync/atomic"
 	"time"
 )
 
-// WorkerConfig sets concurrency and polling backoff. Observe is optional and
-// must return promptly so the worker can admit more runs.
+// ErrDrainTimeout indicates that active callbacks exceeded the shutdown budget.
+var ErrDrainTimeout = errors.New("workflow: worker drain timed out")
+
+// WorkerConfig sets concurrency, polling backoff, and the shutdown budget.
+// A zero DrainTimeout uses the engine's lease. Observe is optional and must
+// return promptly so the worker can admit and drain runs.
 type WorkerConfig struct {
-	Concurrency int
-	PollMin     time.Duration
-	PollMax     time.Duration
-	Observe     func(WorkerEvent)
+	Concurrency  int
+	PollMin      time.Duration
+	PollMax      time.Duration
+	Observe      func(WorkerEvent)
+	DrainTimeout time.Duration
 }
 
 // WorkerEvent reports a database worker operation. Operation is "poll",
@@ -36,7 +42,8 @@ type Worker struct {
 // NewWorker prepares a database-only worker. Defaults are four concurrent
 // advances and a polling delay between 100 milliseconds and two seconds.
 func NewWorker(engine *Engine, config WorkerConfig) (*Worker, error) {
-	if engine == nil || config.Concurrency < 0 || config.Concurrency > 200 || config.PollMin < 0 || config.PollMax < 0 {
+	if engine == nil || config.Concurrency < 0 || config.Concurrency > 200 || config.PollMin < 0 ||
+		config.PollMax < 0 || config.DrainTimeout < 0 {
 		return nil, ErrInvalid
 	}
 	if _, ok := engine.store.(DueScanner); !ok {
@@ -54,23 +61,24 @@ func NewWorker(engine *Engine, config WorkerConfig) (*Worker, error) {
 	if config.PollMin > config.PollMax {
 		return nil, ErrInvalid
 	}
+	if config.DrainTimeout == 0 {
+		config.DrainTimeout = engine.lease
+	}
 	return &Worker{engine: engine, config: config}, nil
 }
 
-// Run polls until ctx is canceled. Shutdown stops admission and lets active
-// callbacks finish within their lease budgets. Use one Run call per worker.
-func (w *Worker) Run(ctx context.Context) error {
+// Run polls until ctx is canceled, then drains active advances. On a drain
+// timeout it cancels the remaining advance contexts and returns ErrDrainTimeout.
+// This worker refuses another Run until those callbacks have returned.
+func (w *Worker) Run(ctx context.Context) (err error) {
 	if !w.running.CompareAndSwap(false, true) {
 		return ErrConflict
 	}
-	defer w.running.Store(false)
+	work, cancelWork := context.WithCancel(context.WithoutCancel(ctx))
+	defer cancelWork()
 	active := make(map[string]struct{}, w.config.Concurrency)
 	completed := make(chan WorkerEvent, w.config.Concurrency)
-	defer func() {
-		for range len(active) {
-			w.report(<-completed)
-		}
-	}()
+	defer func() { err = w.drain(len(active), completed, cancelWork) }()
 	timer := time.NewTimer(0)
 	defer timer.Stop()
 
@@ -98,7 +106,7 @@ func (w *Worker) Run(ctx context.Context) error {
 			timer.Stop()
 			delete(active, event.RunID)
 			w.report(event)
-			if event.Err != nil {
+			if admissionUnavailable(event.Err) {
 				backOff()
 			} else if !retryUntil.After(time.Now()) {
 				retryDelay = w.config.PollMin
@@ -113,7 +121,7 @@ func (w *Worker) Run(ctx context.Context) error {
 				continue
 			}
 			options.After = page.Next
-			admitted := w.admit(ctx, page.Runs, active, completed)
+			admitted := w.admit(ctx, work, page.Runs, active, completed)
 			if page.Next == (DueCursor{}) {
 				idleUntil = time.Now().Add(idleDelay)
 				if !admitted {
@@ -122,6 +130,39 @@ func (w *Worker) Run(ctx context.Context) error {
 			}
 		}
 	}
+	return nil
+}
+
+// admissionUnavailable distinguishes a failed store operation from a run that
+// stopped independently of the worker's ability to admit more work.
+func admissionUnavailable(err error) bool {
+	return err != nil && (errors.Is(err, ErrCommitUnknown) ||
+		!(errors.Is(err, ErrLeaseLost) || errors.Is(err, ErrDefinition) || errors.Is(err, ErrNotFound) ||
+			errors.Is(err, ErrState)))
+}
+
+// drain lets callbacks finish cooperatively before canceling their contexts.
+func (w *Worker) drain(remaining int, completed <-chan WorkerEvent, cancel context.CancelFunc) error {
+	timer := time.NewTimer(w.config.DrainTimeout)
+	defer timer.Stop()
+	for remaining > 0 {
+		select {
+		case event := <-completed:
+			w.report(event)
+			remaining--
+		case <-timer.C:
+			cancel()
+			// Keep this worker's concurrency cap in effect until the old callbacks exit.
+			go func() {
+				for range remaining {
+					<-completed
+				}
+				w.running.Store(false)
+			}()
+			return ErrDrainTimeout
+		}
+	}
+	w.running.Store(false)
 	return nil
 }
 
@@ -142,7 +183,7 @@ func (w *Worker) poll(ctx context.Context, options DueOptions) (DuePage, error) 
 }
 
 // admit avoids claiming a run twice locally, even if its lease becomes due again.
-func (w *Worker) admit(ctx context.Context, runs []Snapshot, active map[string]struct{}, completed chan<- WorkerEvent) bool {
+func (w *Worker) admit(ctx, work context.Context, runs []Snapshot, active map[string]struct{}, completed chan<- WorkerEvent) bool {
 	admitted := false
 	for _, run := range runs {
 		if _, running := active[run.ID]; running {
@@ -150,21 +191,24 @@ func (w *Worker) admit(ctx context.Context, runs []Snapshot, active map[string]s
 		}
 		active[run.ID] = struct{}{}
 		admitted = true
-		go func() { completed <- w.advance(ctx, run) }()
+		go func() { completed <- w.advance(ctx, work, run) }()
 	}
 	return admitted
 }
 
 // advance detaches admitted work from shutdown while keeping its lease budget.
-func (w *Worker) advance(ctx context.Context, run Snapshot) WorkerEvent {
+func (w *Worker) advance(ctx, work context.Context, run Snapshot) WorkerEvent {
 	if ctx.Err() != nil {
 		return WorkerEvent{RunID: run.ID}
 	}
 	started := time.Now()
 	lag := w.engine.now().Sub(run.DueAt)
-	advance, cancel := context.WithTimeout(context.WithoutCancel(ctx), w.engine.lease)
+	advance, cancel := context.WithTimeoutCause(work, w.engine.lease, ErrLeaseLost)
 	defer cancel()
 	err := w.engine.Advance(advance, run.ID)
+	if errors.Is(err, context.DeadlineExceeded) && context.Cause(advance) == ErrLeaseLost {
+		err = errors.Join(ErrLeaseLost, err)
+	}
 	return WorkerEvent{Operation: "advance", RunID: run.ID, Err: err, Lag: lag, Duration: time.Since(started)}
 }
 

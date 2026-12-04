@@ -28,7 +28,7 @@ func (e *Engine) CheckReplay(ctx context.Context, id string) error {
 		return ErrDefinition
 	}
 	run := &Run{engine: e, ctx: ctx, id: id, initial: state, checking: true, used: make(map[string]struct{})}
-	_, failure := invoke(handle, run, state.Input)
+	_, failure, _ := invoke(handle, run, state.Input)
 	if err := run.checkReplayEnd(); err != nil {
 		return err
 	}
@@ -60,6 +60,10 @@ func (r *Run) checkOperation(name string) error {
 func (r *Run) checkReplayEnd() error {
 	if r.replayErr != nil {
 		return r.replayErr
+	}
+	// An operator can retry an earlier checkpoint while later results remain saved.
+	if r.initial.Guarded && r.park.Name != "" && r.replayed > 0 && r.initial.Order[r.replayed-1] == r.park.Name {
+		return nil
 	}
 	if (r.initial.Guarded && r.replayed != len(r.initial.Order)) ||
 		(r.checking && !r.initial.Guarded && r.replayed != len(r.initial.History)) {

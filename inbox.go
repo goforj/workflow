@@ -4,12 +4,18 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"reflect"
 	"time"
 )
 
 // Inbox names an ordered stream of typed messages for an embedded workflow.
 // Messages can arrive before the worker first reaches the inbox.
 type Inbox[T any] string
+
+// Schema returns this inbox's payload contract for Engine.RegisterMessages.
+func (i Inbox[T]) Schema() MessageSchema {
+	return MessageSchema{key: messageKey{kind: CheckpointInbox, name: string(i)}, payload: reflect.TypeFor[T]()}
+}
 
 // Send appends a message using an application-owned ID. Repeating the ID and
 // encoded value is safe until the run is purged.
@@ -37,12 +43,14 @@ func (i Inbox[T]) NextWithin(run *Run, checkpoint string, timeout time.Duration)
 // next shares the input schema and result decoding across both wait modes.
 func (i Inbox[T]) next(run *Run, checkpoint string, timeout time.Duration) (T, bool, error) {
 	var value T
-	raw, err := run.readInbox(string(i), checkpoint, timeout)
-	if err != nil || raw == nil {
+	message, err := run.readInbox(string(i), checkpoint, timeout)
+	if err != nil || message.Value == nil {
 		return value, false, err
 	}
-	if err := json.Unmarshal(raw, &value); err != nil {
-		return value, false, run.replayMismatch(checkpoint, ErrState)
+	if err := json.Unmarshal(message.Value, &value); err != nil {
+		return value, false, run.messageMismatch(MessageFailure{
+			Kind: CheckpointInbox, Name: string(i), Checkpoint: checkpoint, MessageID: message.ID,
+		})
 	}
 	return value, true, nil
 }
@@ -82,6 +90,9 @@ func (e *Engine) SendMessage(ctx context.Context, runID, inbox, messageID string
 		if terminal(state.Status) {
 			return false, ErrClosed
 		}
+		if err := e.validateMessage(state.Definition, CheckpointInbox, inbox, value); err != nil {
+			return false, err
+		}
 		count := 0
 		for _, inbox := range state.Inboxes {
 			count += len(inbox.Messages)
@@ -104,42 +115,42 @@ func (e *Engine) SendMessage(ctx context.Context, runID, inbox, messageID string
 }
 
 // readInbox saves the consumed position and advances the inbox cursor in one write.
-func (r *Run) readInbox(inbox, checkpoint string, timeout time.Duration) (json.RawMessage, error) {
+func (r *Run) readInbox(inbox, checkpoint string, timeout time.Duration) (inboxMessage, error) {
 	if !validName(inbox) {
-		return nil, ErrInvalid
+		return inboxMessage{}, ErrInvalid
 	}
 	state, err := r.operation(checkpoint, "inbox")
 	if err != nil {
-		return nil, err
+		return inboxMessage{}, err
 	}
 	entry := state.History[checkpoint]
 	if entry.Inbox != "" && entry.Inbox != inbox {
-		return nil, r.replayMismatch(checkpoint, ErrInvalid)
+		return inboxMessage{}, r.replayMismatch(checkpoint, ErrInvalid)
 	}
 	if entry.Kind != "" && (timeout == 0) != entry.Deadline.IsZero() {
-		return nil, r.replayMismatch(checkpoint, ErrInvalid)
+		return inboxMessage{}, r.replayMismatch(checkpoint, ErrInvalid)
 	}
 	queue := state.Inboxes[inbox]
 	if queue.Read < 0 || queue.Read > len(queue.Messages) {
-		return nil, ErrState
+		return inboxMessage{}, ErrState
 	}
 	if entry.Resolved {
 		if entry.Position == 0 && !entry.Deadline.IsZero() {
-			return nil, nil
+			return inboxMessage{}, nil
 		}
 		if entry.Position < 1 || entry.Position > queue.Read {
-			return nil, ErrState
+			return inboxMessage{}, ErrState
 		}
-		return queue.Messages[entry.Position-1].Value, nil
+		return queue.Messages[entry.Position-1], nil
 	}
 	if r.checking {
 		r.park = suspension{Name: checkpoint}
-		return nil, errSuspended
+		return inboxMessage{}, errSuspended
 	}
-	var raw json.RawMessage
+	var message inboxMessage
 	var next historyEntry
 	err = r.save(func(_ *Record, current *runState) {
-		raw = nil
+		message = inboxMessage{}
 		queue := current.Inboxes[inbox]
 		next = current.History[checkpoint]
 		now := r.engine.now().UTC()
@@ -150,7 +161,7 @@ func (r *Run) readInbox(inbox, checkpoint string, timeout time.Duration) (json.R
 			}
 		}
 		if inboxHasMessage(queue, next.Deadline) {
-			raw = queue.Messages[queue.Read].Value
+			message = queue.Messages[queue.Read]
 			queue.Read++
 			next.Position, next.Resolved = queue.Read, true
 			current.Inboxes[inbox] = queue
@@ -165,13 +176,13 @@ func (r *Run) readInbox(inbox, checkpoint string, timeout time.Duration) (json.R
 	})
 	if err != nil {
 		r.storeErr = err
-		return nil, err
+		return inboxMessage{}, err
 	}
 	if !next.Resolved {
 		r.park = suspension{Name: checkpoint, Inbox: inbox, Deadline: next.Deadline}
-		return nil, errSuspended
+		return inboxMessage{}, errSuspended
 	}
-	return raw, nil
+	return message, nil
 }
 
 // inboxReady closes the race between checkpointing an empty inbox and parking.

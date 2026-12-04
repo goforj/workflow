@@ -37,7 +37,7 @@ func (s *workerStore) Update(ctx context.Context, record Record) (bool, error) {
 func TestWorkerAdmissionValidation(t *testing.T) {
 	e, _ := testEngine(t, NewMemoryStore())
 	for _, config := range []WorkerConfig{
-		{Concurrency: -1}, {Concurrency: 201}, {PollMin: -1}, {PollMax: -1},
+		{Concurrency: -1}, {Concurrency: 201}, {PollMin: -1}, {PollMax: -1}, {DrainTimeout: -1},
 		{PollMin: time.Second, PollMax: time.Millisecond},
 	} {
 		_, err := NewWorker(e, config)
@@ -48,6 +48,125 @@ func TestWorkerAdmissionValidation(t *testing.T) {
 	bare, _ := testEngine(t, struct{ Store }{NewMemoryStore()})
 	_, err = NewWorker(bare, WorkerConfig{})
 	check(t, err, ErrUnsupported)
+}
+
+type slowClaimRead struct{ *MemoryStore }
+
+// Load reports expiration of the worker's own advance context during a claim read.
+func (slowClaimRead) Load(ctx context.Context, _ string) (Record, error) {
+	<-ctx.Done()
+	return Record{}, ctx.Err()
+}
+
+// TestWorkerBacksOffOnlyForInfrastructure distinguishes run budgets from store deadlines.
+func TestWorkerBacksOffOnlyForInfrastructure(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e, err := New(slowClaimRead{NewMemoryStore()}, Config{Lease: time.Second})
+		check(t, err, nil)
+		w, err := NewWorker(e, WorkerConfig{})
+		check(t, err, nil)
+		ctx := t.Context()
+		event := w.advance(ctx, ctx, Snapshot{ID: "due"})
+		check(t, event.Err, ErrLeaseLost)
+		check(t, event.Err, context.DeadlineExceeded)
+		for _, isolated := range []error{nil, event.Err, ErrDefinition, ErrNotFound, ErrStateVersion} {
+			if admissionUnavailable(isolated) {
+				t.Errorf("run outcome paused admission: %v", isolated)
+			}
+		}
+		for _, failure := range []error{context.DeadlineExceeded, context.Canceled, errors.Join(ErrCommitUnknown, ErrState)} {
+			if !admissionUnavailable(failure) {
+				t.Errorf("store failure did not pause admission: %v", failure)
+			}
+		}
+	})
+}
+
+// TestCanceledRunsDoNotBackOffHealthyAdmission isolates flow control from store availability.
+func TestCanceledRunsDoNotBackOffHealthyAdmission(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, stop := context.WithCancel(t.Context())
+		defer stop()
+		e, err := New(NewMemoryStore(), Config{})
+		check(t, err, nil)
+		entered := make(chan string)
+		proceed := make(chan struct{})
+		check(t, Register(e, "test", func(run *Run, _ int) error {
+			return run.Do("write", func(context.Context) error {
+				entered <- run.ID()
+				<-proceed
+				return nil
+			})
+		}), nil)
+		for _, id := range []string{"a", "b", "c", "healthy"} {
+			check(t, e.Start(ctx, id, "test", 0), nil)
+		}
+		worker, err := NewWorker(e, WorkerConfig{Concurrency: 1, PollMin: 250 * time.Millisecond})
+		check(t, err, nil)
+		done := make(chan error, 1)
+		now := time.Now()
+		go func() { done <- worker.Run(ctx) }()
+		for _, want := range []string{"a", "b", "c", "healthy"} {
+			id := <-entered
+			if id != want {
+				t.Errorf("admitted %q, want %q", id, want)
+			}
+			if want != "healthy" {
+				check(t, e.Cancel(ctx, id), nil)
+			}
+			proceed <- struct{}{}
+		}
+		if delay := time.Since(now); delay != 0 {
+			t.Fatalf("healthy run was delayed by %v", delay)
+		}
+		stop()
+		check(t, <-done, nil)
+		assertStatus(t, e, "healthy", Completed)
+	})
+}
+
+// TestWorkerDrainTimeout fences progress after shutdown and preserves the worker's slot limit.
+func TestWorkerDrainTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, stop := context.WithCancel(t.Context())
+		defer stop()
+		e, err := New(NewMemoryStore(), Config{Lease: time.Second})
+		check(t, err, nil)
+		entered := make(chan context.Context, 1)
+		release := make(chan struct{})
+		unblock := sync.OnceFunc(func() { close(release) })
+		defer unblock()
+		check(t, Register(e, "test", func(run *Run, _ int) error {
+			return run.Do("write", func(ctx context.Context) error {
+				entered <- ctx
+				<-release
+				return nil
+			})
+		}), nil)
+		check(t, e.Start(ctx, "slow", "test", 0), nil)
+		w, err := NewWorker(e, WorkerConfig{DrainTimeout: 10 * time.Millisecond})
+		check(t, err, nil)
+		done := make(chan error, 1)
+		go func() { done <- w.Run(ctx) }()
+		callback := <-entered
+		start := time.Now()
+		stop()
+		check(t, <-done, ErrDrainTimeout)
+		if elapsed := time.Since(start); elapsed != 10*time.Millisecond {
+			t.Errorf("shutdown took %v", elapsed)
+		}
+		check(t, callback.Err(), context.Canceled)
+		check(t, w.Run(ctx), ErrConflict)
+		unblock()
+		synctest.Wait()
+		check(t, w.Run(ctx), nil)
+		assertStatus(t, e, "slow", Running)
+		view, err := e.InspectRevision(t.Context(), "slow")
+		check(t, err, nil)
+		if len(view.Checkpoints) != 0 {
+			t.Fatalf("canceled advance checkpointed: %+v", view.Checkpoints)
+		}
+	})
 }
 
 // TestWorkerRecoversAndDrains checks poll backoff, failed claims, skip reporting and shutdown.
@@ -102,7 +221,7 @@ func TestWorkerRecoversAndDrains(t *testing.T) {
 		check(t, w.Run(ctx), nil)
 		w.config.Observe = nil
 		check(t, w.Run(ctx), nil)
-		if event := w.advance(ctx, Snapshot{ID: "unadmitted"}); event.Operation != "" || event.RunID != "unadmitted" {
+		if event := w.advance(ctx, context.Background(), Snapshot{ID: "unadmitted"}); event.Operation != "" || event.RunID != "unadmitted" {
 			t.Fatalf("canceled admission reported an advance: %+v", event)
 		}
 	})
