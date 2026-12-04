@@ -10,7 +10,7 @@ Write long-running business processes as Go functions. Workflow saves named step
 
 ## Quick start
 
-Start an expense approval in SQLite, reopen the database, and deliver two reviews. Clone the repository and run the example with Go 1.26 or newer.
+Run an expense approval with Go 1.26 or newer. The demo requests two reviews, reopens its SQLite database, then resumes the approval.
 
 ```sh
 git clone https://github.com/goforj/workflow.git
@@ -24,36 +24,47 @@ Exported EXP-42
 Approved by Priya, then Alex
 ```
 
-```go
-func (a approval) run(run *workflow.Run, expense string) ([]string, error) {
-	if err := run.Do("request reviews", func(ctx context.Context) error {
-		// Pass the step's idempotency key to the notification service in an application.
-		return a.notify(ctx, expense)
-	}); err != nil {
-		return nil, err
-	}
-	// An expired review is a business result. It should replay without retrying.
-	first, received, err := reviews.NextWithin(run, "first review", 48*time.Hour)
-	if err != nil || !received {
-		return nil, err
-	}
-	second, received, err := reviews.NextWithin(run, "second review", 48*time.Hour)
-	if err != nil || !received {
-		return nil, err
-	}
-	if err := run.Do("export expense", func(ctx context.Context) error {
-		return a.export(ctx, expense)
-	}, workflow.WithRetry(2, approvalRetryDelay)); err != nil {
-		return nil, err
-	}
-	return []string{first, second}, nil
-}
+### Request reviews
 
+`Do` saves a checkpoint after the notification succeeds. When the workflow resumes, it skips that saved step.
+
+```go
+if err := run.Do("request reviews", func(ctx context.Context) error {
+	// Pass the step's idempotency key to a real notification service.
+	return a.notify(ctx, expense)
+}); err != nil {
+	return nil, err
+}
 ```
 
-The producer starts a typed `Definition` under an application-owned run ID. A worker registers the handler under the same versioned name. `NewWorker` handles polling and shutdown. Keep each external call in a named step and pass its idempotency key to the service it calls. [Run separate producer and worker processes](docs/runtime.md#run-a-database-worker)
+### Wait for the reviews
 
-For a single-file tour of starting, advancing, and signaling an in-memory run, use `go -C examples run ./quickstart`. [In-memory quickstart](examples/quickstart/main.go)
+`NextWithin` frees the worker while the run waits for a review. Each review has its own checkpoint and a 48-hour deadline. If either times out, the run finishes without exporting.
+
+```go
+first, received, err := reviews.NextWithin(
+	run, "first review", 48*time.Hour,
+)
+if err != nil || !received {
+	return nil, err
+}
+```
+
+### Export the expense
+
+The export runs after both reviews. A retryable failure gets one more attempt after a second, using the reviews already saved.
+
+```go
+if err := run.Do(
+	"export expense",
+	func(ctx context.Context) error { return a.export(ctx, expense) },
+	workflow.WithRetry(2, approvalRetryDelay),
+); err != nil {
+	return nil, err
+}
+```
+
+[Full SQLite example](examples/database) · [In-memory example](examples/quickstart/main.go) · [Run a separate worker](docs/runtime.md#run-a-database-worker)
 
 ## Stores and workers
 

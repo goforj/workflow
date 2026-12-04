@@ -19,29 +19,40 @@ type approval struct {
 }
 
 // run saves the notification and the two review positions before exporting the expense.
-// begin database-definition
 func (a approval) run(run *workflow.Run, expense string) ([]string, error) {
+	// begin database-request-reviews
 	if err := run.Do("request reviews", func(ctx context.Context) error {
-		// Pass the step's idempotency key to the notification service in an application.
+		// Pass the step's idempotency key to a real notification service.
 		return a.notify(ctx, expense)
 	}); err != nil {
 		return nil, err
 	}
-	// An expired review is a business result. It should replay without retrying.
-	first, received, err := reviews.NextWithin(run, "first review", 48*time.Hour)
+	// end database-request-reviews
+
+	// An expired review completes the run without exporting the expense.
+	// begin database-first-review
+	first, received, err := reviews.NextWithin(
+		run, "first review", 48*time.Hour,
+	)
 	if err != nil || !received {
 		return nil, err
 	}
+	// end database-first-review
+
 	second, received, err := reviews.NextWithin(run, "second review", 48*time.Hour)
 	if err != nil || !received {
 		return nil, err
 	}
-	if err := run.Do("export expense", func(ctx context.Context) error {
-		return a.export(ctx, expense)
-	}, workflow.WithRetry(2, approvalRetryDelay)); err != nil {
+
+	// begin database-export
+	if err := run.Do(
+		"export expense",
+		func(ctx context.Context) error { return a.export(ctx, expense) },
+		workflow.WithRetry(2, approvalRetryDelay),
+	); err != nil {
 		return nil, err
 	}
+	// end database-export
+
 	return []string{first, second}, nil
 }
-
-// end database-definition
