@@ -18,6 +18,7 @@ test-race: ## Run all tests and examples with the race detector.
 test-integration: ## Run SQLite recovery, retention, and Queue worker tests.
 	go -C driver/sqlite test -count=1 -run '^TestSQLite(RecoversProcessExit|RetryAcrossReopen|InboxSurvivesReopen|PruneAfterReopen)$$' ./...
 	go -C adapter/queue test -count=1 -run '^TestAdapter(AdvancesAndResumes|WakesInbox)$$' ./...
+	go -C examples test -count=1 -run '^TestQueueRecoversSQLiteWorkflow$$' .
 
 test-temporal: ## Run the native approval example and worker recovery against real Temporal.
 	@scripts/test-temporal.sh
