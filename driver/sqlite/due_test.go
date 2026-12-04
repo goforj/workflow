@@ -6,7 +6,21 @@ import (
 	"time"
 
 	"github.com/goforj/workflow"
+	"github.com/goforj/workflow/workflowtest"
 )
+
+// TestSQLiteSharedStoreContract runs the same contract used by networked stores.
+func TestSQLiteSharedStoreContract(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "store.db")
+	producer, err := Open(ctx, path)
+	require(t, err, nil)
+	t.Cleanup(func() { require(t, producer.Close(), nil) })
+	worker, err := Open(ctx, path)
+	require(t, err, nil)
+	t.Cleanup(func() { require(t, worker.Close(), nil) })
+	require(t, workflowtest.CheckSharedStore(ctx, producer, worker), nil)
+}
 
 // TestSQLiteDueScanAcrossConnections checks equal deadlines and unavailable work
 // with independent worker and producer connections.

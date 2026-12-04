@@ -35,3 +35,14 @@ func TestCheckStoreReportsBrokenBackends(t *testing.T) {
 		t.Fatalf("bad load contract = %v", err)
 	}
 }
+
+// TestMemorySharedStoreContract exercises the shared-store checks and capability guard.
+func TestMemorySharedStoreContract(t *testing.T) {
+	store := workflow.NewMemoryStore()
+	if err := CheckSharedStore(t.Context(), store, store); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckSharedStore(t.Context(), store, brokenLoadStore{store}); err != workflow.ErrUnsupported {
+		t.Fatalf("store without scanner: %v", err)
+	}
+}
