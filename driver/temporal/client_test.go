@@ -327,3 +327,36 @@ func TestControlAndResultUseCurrentExecution(t *testing.T) {
 	requireError(t, c.Result(ctx, "expense-42", nil), nil)
 	requireError(t, c.Result(ctx, "expense-42", new(int)), nativeErr)
 }
+
+type exactResultRun struct {
+	client.WorkflowRun
+	t *testing.T
+}
+
+// GetWithOptions verifies that result retrieval stays on the selected native run.
+func (s exactResultRun) GetWithOptions(_ context.Context, value any, options client.WorkflowRunGetOptions) error {
+	s.t.Helper()
+	if !options.DisableFollowingRuns {
+		s.t.Fatal("result follows replacement runs")
+	}
+	*(value.(*int)) = 42
+	return nil
+}
+
+// TestWaitResultTargetsAnExactExecution verifies run selection and destination validation.
+func TestWaitResultTargetsAnExactExecution(t *testing.T) {
+	ref := ExecutionRef{WorkflowID: "expense-42", RunID: "native-run"}
+	c := bindClient(t, sdkStub{get: func(ctx context.Context, id, runID string) client.WorkflowRun {
+		if ctx != t.Context() || id != ref.WorkflowID || runID != ref.RunID {
+			t.Fatalf("unexpected result target %q/%q", id, runID)
+		}
+		return exactResultRun{t: t}
+	}})
+	requireError(t, c.WaitResult(t.Context(), ExecutionRef{WorkflowID: ref.WorkflowID}, nil), workflow.ErrInvalid)
+	requireError(t, c.WaitResult(t.Context(), ref, (*int)(nil)), workflow.ErrInvalid)
+	var result int
+	requireError(t, c.WaitResult(t.Context(), ref, &result), nil)
+	if result != 42 {
+		t.Fatalf("exact result = %d", result)
+	}
+}

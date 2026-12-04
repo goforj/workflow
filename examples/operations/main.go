@@ -108,7 +108,7 @@ func example(ctx context.Context) error {
 	// end list-runs
 
 	// begin inspect-retry
-	failed, err := engine.InspectRun(ctx, page.Runs[0].ID)
+	failed, err := engine.InspectRevision(ctx, page.Runs[0].ID)
 	if err != nil {
 		return err
 	}
@@ -122,7 +122,7 @@ func example(ctx context.Context) error {
 		}
 	}
 	ledgerAvailable = true
-	if err := engine.Retry(ctx, failed.Run.ID); err != nil {
+	if err := engine.RetryFailed(ctx, failed.Run.ID, failed.Revision, "ledger-restored"); err != nil {
 		return err
 	}
 	if err := engine.Advance(ctx, failed.Run.ID); err != nil {

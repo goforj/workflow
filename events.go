@@ -43,3 +43,31 @@ func (e *Engine) emit(ctx context.Context, record Record, state runState, previo
 		At: e.now().UTC(), Purged: state.Purged,
 	})
 }
+
+// StepEvent reports a callback attempt in this process. Its outcome describes
+// the callback and can precede an unsuccessful checkpoint write.
+type StepEvent struct {
+	Step     StepInfo
+	Duration time.Duration
+	Failure  StepFailureCode
+}
+
+// SetStepObserver registers an optional process-local observer for callback
+// durations and outcomes. Callbacks can run concurrently and must return promptly.
+func (e *Engine) SetStepObserver(observe func(StepEvent)) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.stepObserver = observe
+}
+
+// observeStep records a callback outcome without disclosing application errors.
+func (e *Engine) observeStep(event StepEvent) {
+	e.mu.RLock()
+	observer := e.stepObserver
+	e.mu.RUnlock()
+	if observer == nil {
+		return
+	}
+	defer func() { _ = recover() }()
+	observer(event)
+}

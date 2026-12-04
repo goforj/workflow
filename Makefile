@@ -4,7 +4,7 @@ export GOWORK := off
 MODULES := $(shell awk '$$1 == "published" || $$1 == "tooling" { print $$2 }' scripts/module-manifest.txt)
 PUBLISHED := $(shell awk '$$1 == "published" { print $$2 }' scripts/module-manifest.txt)
 
-.PHONY: help test test-race test-integration test-sql test-temporal test-coverage vet tidy check-tidy check-format modules-check generate check-generated release-plan release-check release-check-candidate
+.PHONY: help test test-race test-integration test-sql test-redis test-temporal test-coverage vet tidy check-tidy check-format modules-check generate check-generated release-plan release-check release-check-candidate
 
 help: ## Show available commands.
 	@awk 'BEGIN {FS = ":.*## "} /^[a-z-]+:.*## / {printf "  %-18s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -23,6 +23,9 @@ test-integration: ## Run SQLite recovery, retention, and Queue worker tests.
 
 test-sql: ## Run the shared store contract against PostgreSQL and MySQL containers.
 	@sh scripts/test-sql.sh
+
+test-redis: ## Exercise Queue recovery against a disposable Redis broker.
+	@sh scripts/test-redis.sh
 
 test-temporal: ## Run the native approval example and worker recovery against real Temporal.
 	@scripts/test-temporal.sh

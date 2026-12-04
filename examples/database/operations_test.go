@@ -60,13 +60,24 @@ func TestDatabaseOperatorHistory(t *testing.T) {
 			}
 			engine, err := workflow.New(reader, workflow.Config{})
 			require(t, err, nil)
+			for id, state := range map[string]string{"broken": "invalid", "future": `{"version":99}`} {
+				created, err := writer.Create(ctx, workflow.Record{ID: id, Revision: 1, State: []byte(state)})
+				require(t, err, nil)
+				if !created {
+					t.Fatalf("fixture %s already exists", id)
+				}
+			}
 			options := workflow.ListOptions{Definition: approvalDefinition, Status: workflow.Failed, PageSize: 3}
+			_, err = engine.ListRuns(ctx, options)
+			require(t, err, workflow.ErrState)
 			var matches []string
+			var unreadable []workflow.RunIssue
 			emptyPage := false
 			endOfScan := false
 			for range history {
-				page, err := engine.ListRuns(ctx, options)
+				page, err := engine.SearchRuns(ctx, options)
 				require(t, err, nil)
+				unreadable = append(unreadable, page.Skipped...)
 				for _, run := range page.Runs {
 					if run.Definition != options.Definition || run.Status != options.Status {
 						t.Fatalf("listing returned a run outside its filters: %+v", run)
@@ -83,6 +94,11 @@ func TestDatabaseOperatorHistory(t *testing.T) {
 				emptyPage = emptyPage || len(page.Runs) == 0
 				options.AfterID = page.NextAfterID
 			}
+			if len(unreadable) != 2 || unreadable[0].ID != "broken" || unreadable[1].ID != "future" {
+				t.Fatalf("unreadable records = %+v", unreadable)
+			}
+			require(t, unreadable[0].Err, workflow.ErrState)
+			require(t, unreadable[1].Err, workflow.ErrStateVersion)
 			if !slices.Equal(matches, failedApprovals) || !emptyPage || !endOfScan {
 				t.Fatalf("listing found %d of %d matches, empty page %t, scan exhausted %t", len(matches), len(failedApprovals), emptyPage, endOfScan)
 			}

@@ -18,6 +18,7 @@ const (
 	extendedStateVersion = 3
 	inboxStateVersion    = 4
 	retryIDStateVersion  = 5
+	guardedStateVersion  = 6
 	maxNameBytes         = 128
 	maxValueSize         = 16 << 10
 	maxEntries           = 128
@@ -26,7 +27,7 @@ const (
 var (
 	// ErrNotFound indicates that the store has no run for the given ID.
 	ErrNotFound = errors.New("workflow: run not found")
-	// ErrConflict indicates an ID or signal name already holds a different value.
+	// ErrConflict indicates an identity conflict or a stale revision precondition.
 	ErrConflict = errors.New("workflow: conflicting value")
 	// ErrDefinition indicates that a worker lacks the registered workflow definition.
 	ErrDefinition = errors.New("workflow: definition not registered")
@@ -96,9 +97,10 @@ type Engine struct {
 	lease time.Duration
 	now   func() time.Time
 
-	mu          sync.RWMutex
-	definitions map[string]definition
-	observer    Observer
+	mu           sync.RWMutex
+	definitions  map[string]definition
+	observer     Observer
+	stepObserver func(StepEvent)
 }
 
 type definition func(*Run, json.RawMessage) (json.RawMessage, error)
@@ -118,6 +120,10 @@ type runState struct {
 	Inboxes       map[string]inboxState   `json:"inboxes,omitempty"`
 	DispatchUntil *time.Time              `json:"dispatch_until,omitempty"`
 	RetryIDs      map[string]struct{}     `json:"retry_ids,omitempty"`
+	RetryTargets  map[string]int64        `json:"retry_targets,omitempty"`
+	Order         []string                `json:"order,omitempty"`
+	Guarded       bool                    `json:"guarded,omitempty"`
+	ClaimLosses   int                     `json:"claim_losses,omitempty"`
 }
 
 type signal struct {
@@ -127,6 +133,7 @@ type signal struct {
 
 type historyEntry struct {
 	Kind     string          `json:"kind"`
+	Active   bool            `json:"active,omitempty"`
 	Value    json.RawMessage `json:"value,omitempty"`
 	Deadline time.Time       `json:"deadline,omitempty"`
 	Resolved bool            `json:"resolved,omitempty"`
@@ -180,7 +187,7 @@ func register[T any](engine *Engine, name string, handle func(*Run, T) (json.Raw
 	engine.definitions[name] = func(run *Run, raw json.RawMessage) (json.RawMessage, error) {
 		var input T
 		if err := json.Unmarshal(raw, &input); err != nil {
-			return nil, ErrState
+			return nil, run.replayMismatch("workflow input", ErrState)
 		}
 		return handle(run, input)
 	}
@@ -191,37 +198,46 @@ func register[T any](engine *Engine, name string, handle func(*Run, T) (json.Raw
 // definition, and JSON input is safe even after an ambiguous storage error.
 // After a run is purged its ID remains reserved and Start returns ErrPurged.
 func (e *Engine) Start(ctx context.Context, id, name string, input any) error {
-	if !validName(id) {
-		return ErrInvalid
-	}
-	if e.definition(name) == nil {
+	if e.definition(name) == nil && validName(id) {
 		return ErrDefinition
+	}
+	_, err := e.start(ctx, id, name, input, false)
+	return err
+}
+
+// start persists a run and distinguishes an accepted retry from a new run.
+func (e *Engine) start(ctx context.Context, id, name string, input any, guarded bool) (StartOutcome, error) {
+	if !validName(id) {
+		return "", ErrInvalid
 	}
 	value, err := encodeValue(input)
 	if err != nil {
-		return err
+		return "", err
 	}
 	record := Record{ID: id, DueAt: e.now().UTC()}
 	state := runState{Version: stateVersion, Definition: name, Input: value, Status: Pending}
+	if guarded {
+		state.Version, state.Guarded = guardedStateVersion, true
+	}
 	created, err := e.persist(ctx, record, state, nil)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if created {
 		e.emit(ctx, record, state, "")
-		return nil
+		return StartedNew, nil
 	}
 	_, existing, err := e.load(ctx, id)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if existing.Purged {
-		return ErrPurged
+		return "", ErrPurged
 	}
 	if existing.Definition != name || !bytes.Equal(existing.Input, value) {
-		return ErrConflict
+		return "", ErrConflict
 	}
-	return nil
+	return StartedExisting, nil
 }
 
 // Inspect returns the last committed status of a run.
@@ -308,7 +324,7 @@ func (e *Engine) Cancel(ctx context.Context, id string) error {
 // Retry makes a failed run eligible for another attempt with the same checkpoints.
 // Use RetryWithID when the caller needs to reconcile an uncertain commit.
 func (e *Engine) Retry(ctx context.Context, id string) error {
-	return e.retry(ctx, id, "")
+	return e.retry(ctx, id, "", 0)
 }
 
 // RetryWithID retries a failed run and records the application-owned command ID
@@ -319,17 +335,32 @@ func (e *Engine) RetryWithID(ctx context.Context, id, commandID string) error {
 	if !validName(commandID) {
 		return ErrInvalid
 	}
-	return e.retry(ctx, id, commandID)
+	return e.retry(ctx, id, commandID, 0)
+}
+
+// RetryFailed retries only the failed revision returned by InspectRevision.
+// Keep the same command ID and revision when reconciling an uncertain write.
+func (e *Engine) RetryFailed(ctx context.Context, id string, revision int64, commandID string) error {
+	if revision < 1 || !validName(commandID) {
+		return ErrInvalid
+	}
+	return e.retry(ctx, id, commandID, revision)
 }
 
 // retry applies the same recovery transition with or without a command receipt.
-func (e *Engine) retry(ctx context.Context, id, commandID string) error {
+func (e *Engine) retry(ctx context.Context, id, commandID string, revision int64) error {
 	return e.change(ctx, id, func(record *Record, state *runState) (bool, error) {
 		if state.Purged {
 			return false, ErrPurged
 		}
 		if _, accepted := state.RetryIDs[commandID]; accepted {
+			if revision != 0 && state.RetryTargets[commandID] != revision {
+				return false, ErrConflict
+			}
 			return false, nil
+		}
+		if revision != 0 && record.Revision != revision {
+			return false, ErrConflict
 		}
 		if state.Status != Failed {
 			return false, ErrClosed
@@ -343,12 +374,30 @@ func (e *Engine) retry(ctx context.Context, id, commandID string) error {
 			}
 			state.RetryIDs[commandID] = struct{}{}
 			state.Version = max(state.Version, retryIDStateVersion)
+			if revision != 0 {
+				if state.RetryTargets == nil {
+					state.RetryTargets = make(map[string]int64)
+				}
+				state.RetryTargets[commandID] = revision
+				state.Version = max(state.Version, guardedStateVersion)
+			}
 		}
 		state.Status = Pending
 		state.Failure = ""
-		for name, entry := range state.History {
-			if entry.Retry != nil {
-				delete(state.History, name)
+		state.ClaimLosses = 0
+		if state.Guarded {
+			// Earlier failures can be outcomes the workflow handled to reach later checkpoints.
+			if len(state.Order) != 0 {
+				name := state.Order[len(state.Order)-1]
+				if entry := state.History[name]; entry.Retry != nil {
+					state.History[name] = historyEntry{Kind: entry.Kind, Active: true}
+				}
+			}
+		} else {
+			for name, entry := range state.History {
+				if entry.Retry != nil {
+					delete(state.History, name)
+				}
 			}
 		}
 		record.DueAt = e.now().UTC()
@@ -371,6 +420,18 @@ func (e *Engine) Advance(ctx context.Context, id string) error {
 	if handle == nil {
 		return ErrDefinition
 	}
+	if state.Guarded && state.Status == Running {
+		state.ClaimLosses++
+		if state.ClaimLosses >= maxClaimLosses {
+			state.Status, state.Failure, state.Claim = Failed, "worker lease repeatedly expired", 0
+			record.DueAt = time.Time{}
+			committed, err := e.persist(ctx, record, state, &now)
+			if committed {
+				e.emit(ctx, record, state, Running)
+			}
+			return err
+		}
+	}
 	record.DueAt = now.Add(e.lease)
 	previous := state.Status
 	state.Status = Running
@@ -391,10 +452,13 @@ func (e *Engine) Advance(ctx context.Context, id string) error {
 	defer cancel()
 	run := &Run{
 		engine: e, ctx: work, id: record.ID, claim: state.Claim, deadline: record.DueAt,
-		initial: runState{History: state.History, Inboxes: state.Inboxes},
+		initial: runState{History: state.History, Inboxes: state.Inboxes, Guarded: state.Guarded, Order: state.Order},
 		used:    make(map[string]struct{}),
 	}
 	result, failure := invoke(handle, run, state.Input)
+	if run.checkReplayEnd() != nil {
+		failure = "workflow checkpoint replay mismatch"
+	}
 	if context.Cause(work) == ErrLeaseLost {
 		return ErrLeaseLost
 	}
@@ -445,6 +509,8 @@ func invoke(handle definition, run *Run, input json.RawMessage) (result json.Raw
 		return nil, "step failed permanently"
 	case errors.Is(err, ErrAttemptsExhausted):
 		return nil, "step attempts exhausted"
+	case errors.Is(err, ErrReplay):
+		return nil, "workflow checkpoint replay mismatch"
 	case errors.Is(err, errResultEncoding):
 		return nil, "workflow result could not be stored"
 	default:
@@ -478,12 +544,12 @@ func decodeState(record Record) (runState, error) {
 		var header struct {
 			Version int `json:"version"`
 		}
-		if json.Unmarshal(record.State, &header) == nil && header.Version > retryIDStateVersion {
+		if json.Unmarshal(record.State, &header) == nil && header.Version > guardedStateVersion {
 			return runState{}, ErrStateVersion
 		}
 		return runState{}, ErrState
 	}
-	if state.Version > retryIDStateVersion {
+	if state.Version > guardedStateVersion {
 		return runState{}, ErrStateVersion
 	}
 	if state.Version < stateVersion {

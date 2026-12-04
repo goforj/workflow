@@ -10,7 +10,7 @@ The [approval example](../examples/temporal/approval/main.go) connects a native 
 - **Inspect.** The driver describes the current execution by workflow ID. A run waiting for a timer, activity, or signal appears as `workflow.Running`. Use a Temporal query to expose application-specific progress.
 - **Signal.** The driver sends the named value to the current execution. The workflow defines its message schema and handles repeated messages as needed.
 - **Cancel.** The driver requests cooperative cancellation. The workflow can perform cleanup before its final status becomes visible.
-- **Result.** Read the native result into a pointer, or pass nil to wait for completion. Workflow failures and cancellation preserve the SDK error so callers can inspect their native details.
+- **Result.** Wait for the current native execution chain and decode its result into a pointer. Pass nil to wait without decoding. Use `WaitResult` with an exact execution reference to stop at the selected run even if it retries or continues as new. Workflow failures and cancellation preserve the SDK error so callers can inspect their native details.
 
 When acting on an execution returned by `ListExecutions`, pass its `Ref` to `SignalExecution` or `CancelExecution`. Both require the workflow ID and native run ID and target that execution even when a newer execution shares the same workflow ID.
 
@@ -42,7 +42,7 @@ After you fix the cause of an activity failure, call `ResetFailedExecution` with
 
 Set `WorkflowTaskFinishEventID` to the activity summary's `WorkflowTaskCompletedEventID`. Temporal creates a new run under the same workflow ID and retains history before the selected event. Completed activities in that history reuse their recorded results. Activities scheduled by the selected workflow task or any later task can execute again. Signals, updates, Nexus operations, and cancellation requests after the boundary are excluded from reapplication.
 
-The driver checks that the supplied run is still the current failed run. It returns `workflow.ErrConflict` when another run is current and `workflow.ErrClosed` when the current run has a different status. Temporal can terminate a newer run if it becomes current between the check and the reset. Coordinate resets and other operations that can replace the same workflow ID. If the driver returns `temporal.ErrResetAcceptanceUnknown`, inspect the current execution before attempting another reset.
+The driver checks that the supplied run is still the current failed run. It returns `workflow.ErrConflict` when another run is current and `workflow.ErrClosed` when the current run has a different status. Temporal can terminate a newer run if it becomes current between the check and the reset. Coordinate resets and other operations that can replace the same workflow ID. If the driver returns `temporal.ErrResetAcceptanceUnknown`, hold the per-workflow coordination lock and inspect the current execution. If it changed, read the replacement history and verify the reset workflow-task failure event at the selected boundary, including its base and replacement run IDs before accepting the replacement. If the original failed run is still current, retry the same run reference, boundary, and request ID. Use a new request ID only for a new operator decision.
 
 Run the recovery example against a development Temporal service. It fixes a simulated ledger outage, resets the failed expense export, and gets the result from the replacement run. The recorded approval and the completed notification activity carry over.
 

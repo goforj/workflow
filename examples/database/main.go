@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"syscall"
 
 	"github.com/goforj/workflow"
@@ -30,25 +31,28 @@ func execute(ctx context.Context, args []string, out io.Writer, logger *log.Logg
 		return demo(ctx, out, logger)
 	}
 	command := args[0]
-	counts := map[string]int{"start": 2, "work": 1, "review": 4, "inspect": 2, "result": 2}
+	counts := map[string]int{"start": 2, "work": 1, "review": 4, "inspect": 2, "result": 2, "diagnose": 2, "retry": 4}
 	if len(args) != counts[command] {
-		return errors.New("use start RUN_ID, work, review RUN_ID MESSAGE_ID REVIEWER, inspect RUN_ID, or result RUN_ID")
+		return errors.New("use start RUN_ID, work, review RUN_ID MESSAGE_ID REVIEWER, inspect RUN_ID, result RUN_ID, diagnose RUN_ID, or retry RUN_ID REVISION COMMAND_ID")
 	}
 	store, closeStore, err := databaseFromEnv().open(ctx, command == "start")
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, closeStore()) }()
-	engine, err := approvalEngine(store, out)
+	engine, err := workflow.New(store, workflow.Config{Lease: workerLease})
 	if err != nil {
 		return err
 	}
 	switch command {
 	case "start":
-		return engine.Start(ctx, args[1], approvalDefinition, args[1])
+		_, err := expenseApproval.Start(ctx, engine, args[1], args[1])
+		return err
 	case "work":
-		work(ctx, engine, logger)
-		return nil
+		if err := registerApproval(engine, out); err != nil {
+			return err
+		}
+		return work(ctx, engine, logger)
 	case "review":
 		return reviews.Send(ctx, engine, args[1], args[2], args[3])
 	case "inspect":
@@ -58,17 +62,21 @@ func execute(ctx context.Context, args []string, out io.Writer, logger *log.Logg
 		}
 		_, err = fmt.Fprintln(out, run.Status, run.WaitingFor)
 		return err
+	case "diagnose":
+		return diagnose(ctx, engine, args[1], out)
+	case "retry":
+		revision, err := strconv.ParseInt(args[2], 10, 64)
+		if err != nil {
+			return err
+		}
+		return engine.RetryFailed(ctx, args[1], revision, args[3])
 	default:
 		return printResult(ctx, engine, args[1], out)
 	}
 }
 
-// approvalEngine gives producer and worker commands the same durable definition.
-func approvalEngine(store workflow.Store, out io.Writer) (*workflow.Engine, error) {
-	engine, err := workflow.New(store, workflow.Config{Lease: workerLease})
-	if err != nil {
-		return nil, err
-	}
+// registerApproval connects worker callbacks to the versioned definition.
+func registerApproval(engine *workflow.Engine, out io.Writer) error {
 	actions := approval{
 		notify: func(_ context.Context, id string) error {
 			_, err := fmt.Fprintf(out, "Requested reviews for %s\n", id)
@@ -79,20 +87,43 @@ func approvalEngine(store workflow.Store, out io.Writer) (*workflow.Engine, erro
 			return err
 		},
 	}
-	return engine, workflow.RegisterResult(engine, approvalDefinition, actions.run)
+	return expenseApproval.Register(engine, actions.run)
 }
 
 // printResult reads the persisted reviewers in the order the workflow received them.
 func printResult(ctx context.Context, engine *workflow.Engine, id string, out io.Writer) error {
-	var result []string
-	if err := engine.Result(ctx, id, &result); err != nil {
+	result, err := expenseApproval.Result(ctx, engine, id)
+	if err != nil {
+		return err
+	}
+	if len(result) == 0 {
+		_, err := fmt.Fprintln(out, "Review deadline expired")
 		return err
 	}
 	if len(result) != 2 {
 		return fmt.Errorf("run %s has %d reviewers, want 2: %w", id, len(result), workflow.ErrState)
 	}
-	_, err := fmt.Fprintf(out, "Approved by %s, then %s\n", result[0], result[1])
+	_, err = fmt.Fprintf(out, "Approved by %s, then %s\n", result[0], result[1])
 	return err
+}
+
+// diagnose prints the revision and redacted facts needed to recover a run.
+func diagnose(ctx context.Context, engine *workflow.Engine, id string, out io.Writer) error {
+	view, err := engine.InspectRevision(ctx, id)
+	if err != nil {
+		return err
+	}
+	if _, err := fmt.Fprintf(out, "%s %s revision=%d due=%v overdue=%s lease_losses=%d %s\n",
+		view.Run.Definition, view.Run.Status, view.Revision, view.Run.DueAt, view.Overdue, view.ClaimLosses, view.Run.Failure); err != nil {
+		return err
+	}
+	for _, checkpoint := range view.Checkpoints {
+		if _, err := fmt.Fprintf(out, "%s %s attempts=%d/%d deadline=%v failure=%s\n", checkpoint.Name, checkpoint.Status,
+			checkpoint.FailedAttempts, checkpoint.MaxAttempts, checkpoint.Deadline, view.StepFailures[checkpoint.Name]); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // demo uses a temporary SQLite file and closes its first connection before the reviews arrive.
@@ -105,7 +136,7 @@ func demo(ctx context.Context, out io.Writer, logger *log.Logger) error {
 	db := database{name: "sqlite", dsn: filepath.Join(dir, "workflow.db")}
 	const id = "EXP-42"
 	if err := demoPhase(ctx, db, out, func(engine *workflow.Engine) error {
-		if err := engine.Start(ctx, id, approvalDefinition, id); err != nil {
+		if _, err := expenseApproval.Start(ctx, engine, id, id); err != nil {
 			return err
 		}
 		return demoAdvance(ctx, engine, logger)
@@ -133,8 +164,11 @@ func demoPhase(ctx context.Context, db database, out io.Writer, run func(*workfl
 		return err
 	}
 	defer func() { err = errors.Join(err, closeStore()) }()
-	engine, err := approvalEngine(store, out)
+	engine, err := workflow.New(store, workflow.Config{Lease: workerLease})
 	if err != nil {
+		return err
+	}
+	if err := registerApproval(engine, out); err != nil {
 		return err
 	}
 	return run(engine)
@@ -146,7 +180,15 @@ func demoAdvance(ctx context.Context, engine *workflow.Engine, logger *log.Logge
 	if err != nil {
 		return err
 	}
-	return advancePage(ctx, engine, page, logger)
+	for _, issue := range page.Skipped {
+		logger.Printf("skip %s: %v", issue.ID, issue.Err)
+	}
+	for _, run := range page.Runs {
+		if err := engine.Advance(ctx, run.ID); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Output:

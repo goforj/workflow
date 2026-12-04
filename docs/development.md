@@ -6,10 +6,11 @@ Run the checks from the repository root.
 make modules-check check-format check-tidy check-generated
 make test-race vet test-integration test-coverage
 make test-sql
+make test-redis
 make test-temporal
 ```
 
-`test-coverage` measures unit statements across all six runtime modules and requires 100%. `test-integration` exercises SQLite subprocess recovery, inbox and retention recovery after reopening, and Queue delivery. `test-sql` starts pinned PostgreSQL 16 and MySQL 8.4 containers. It runs the driver contracts and the same database worker, Queue recovery, and operator scenarios across all three SQL stores. The Temporal target starts one pinned Docker service for the approval example, process recovery, and the Queue worker interoperability test. The Queue interoperability module requires Go 1.27 because it tests Queue v0.3.2. The example runner executes each program and compares its output with the program's `Output` comment.
+`test-coverage` measures unit statements across all six runtime modules and requires 100%. `test-integration` exercises SQLite subprocess recovery, inbox and retention recovery after reopening, and Queue delivery. `test-sql` starts pinned PostgreSQL 16 and MySQL 8.4 containers. It runs the driver contracts and the same database worker, Queue recovery, and operator scenarios across all three SQL stores. The server stores also exercise a terminated database connection during a write. All three stores restore a parked run from a native backup. `test-redis` restarts a pinned persistent Redis service and checks retained delivery and recovery from a failed publication. The Temporal target starts one pinned Docker service for the approval example, process recovery, and the Queue worker interoperability test. The Queue interoperability module requires Go 1.27 because it tests Queue v0.3.2. The example runner executes each program and compares its output with the program's `Output` comment.
 
 Call `workflowtest.CheckStore(t.Context(), store)` with an empty disposable instance for the base contract. Use `workflowtest.CheckSharedStore` and `workflowtest.CheckSharedRetention` with independent connections to one disposable store for concurrency, key ordering, and stale retention candidates.
 
@@ -39,3 +40,12 @@ make release-check-candidate VERSION=v0.1.0 REVISION=HEAD
 ```
 
 The CI workflow checks the minimum and current Go lines. A push to the GoForj repository uses Codecov OIDC to upload the current unit profile. Verify the upload and GitHub checks for the release commit before publishing release notes.
+
+
+## Compatibility and support
+
+The runtime requires Go 1.26 or newer. CI uses the minimum and the stable Go toolchain. Each SQL driver runs the shared store and recovery contract. The pinned service lines are PostgreSQL 16, MySQL 8.4 with InnoDB, Redis 7 for Queue integration, and the Temporal service specified in the integration script. SQLite uses the embedded version pinned by its driver module. Run the same checks against the service versions and storage settings you plan to deploy. [SQL service checks](../scripts/test-sql.sh) · [Redis service check](../scripts/test-redis.sh) · [Temporal service check](../scripts/test-temporal.sh)
+
+The engine reads persisted state versions 1 through 6. Roll out a compatible reader everywhere before using a write that raises the state version. A database backup alone cannot undo application effects issued after it. Test restores with the original run IDs and the external system's idempotency records. [Replay rollout and rollback](runtime.md#deploy-workflow-changes)
+
+The audit records test loads, service interruptions, and the limits of each runtime. Before setting a production SLO, measure your payloads, retry and timer distribution, retained run count, Queue topology, and database failover configuration. [Readiness audit](audit.md)

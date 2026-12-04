@@ -3,21 +3,25 @@ package workflow
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"time"
 )
 
 // Run represents one worker's attempt to advance a workflow. Call workflow
 // operations in order from the registered function's goroutine.
 type Run struct {
-	engine   *Engine
-	ctx      context.Context
-	id       string
-	claim    int64
-	deadline time.Time
-	initial  runState
-	used     map[string]struct{}
-	park     suspension
-	storeErr error
+	engine    *Engine
+	ctx       context.Context
+	id        string
+	claim     int64
+	deadline  time.Time
+	initial   runState
+	used      map[string]struct{}
+	park      suspension
+	storeErr  error
+	checking  bool
+	replayed  int
+	replayErr error
 }
 
 // ID returns the durable run identifier across advances and retries.
@@ -41,7 +45,10 @@ func Step[T any](r *Run, name string, work func(context.Context) (T, error), opt
 			return nil, err
 		}
 		raw, err := encodeValue(result)
-		return raw, Permanent(err)
+		if err != nil {
+			return nil, errors.Join(ErrPermanent, errStepEncoding, err)
+		}
+		return raw, nil
 	}, func(raw json.RawMessage) error {
 		if err := json.Unmarshal(raw, &value); err != nil {
 			return ErrState
@@ -77,7 +84,7 @@ func waitForSignal[T any](r *Run, name string, timeout time.Duration) (value T, 
 		return value, false, err
 	}
 	if err := json.Unmarshal(raw, &value); err != nil {
-		return value, false, ErrState
+		return value, false, r.replayMismatch(name, ErrState)
 	}
 	return value, true, nil
 }
@@ -89,13 +96,23 @@ func (r *Run) step(name, kind string, work func(context.Context) (json.RawMessag
 		return err
 	}
 	entry, exists := state.History[name]
-	if !exists || entry.Retry != nil {
+	if !exists || entry.Active || entry.Retry != nil {
 		retry, err := r.stepRetry(name, entry, options)
 		if err != nil {
 			return err
 		}
 		if retry.Timeout >= r.engine.lease {
 			return errStepTimeout
+		}
+		if r.checking {
+			r.park = suspension{Name: name}
+			return errSuspended
+		}
+		if r.initial.Guarded && !exists {
+			// Pin the effect's name before it can reach an external service.
+			if err := r.checkpoint(name, historyEntry{Kind: kind, Active: true}); err != nil {
+				return err
+			}
 		}
 		raw, err := r.runStep(name, retry, work)
 		if err != nil {
@@ -107,17 +124,35 @@ func (r *Run) step(name, kind string, work func(context.Context) (json.RawMessag
 		}
 	}
 	if decode != nil {
-		return decode(entry.Value)
+		if err := decode(entry.Value); err != nil {
+			return r.replayMismatch(name, err)
+		}
 	}
 	return nil
 }
 
 // runStep checks the context before accepting a result from code that returned late.
-func (r *Run) runStep(name string, retry stepRetry, work func(context.Context) (json.RawMessage, error)) (json.RawMessage, error) {
+func (r *Run) runStep(name string, retry stepRetry, work func(context.Context) (json.RawMessage, error)) (raw json.RawMessage, err error) {
 	ctx, cancel := r.stepContext(name, retry)
 	defer cancel()
-	raw, err := work(ctx)
+	started := time.Now()
+	returned := false
+	defer func() {
+		failure := classifyStepFailure(err)
+		if !returned {
+			failure = StepPanicked
+		} else if r.ctx.Err() != nil {
+			failure = StepInterrupted
+		}
+		info, _ := CurrentStep(ctx)
+		r.engine.observeStep(StepEvent{Step: info, Duration: time.Since(started), Failure: failure})
+	}()
+	raw, err = work(ctx)
+	returned = true
 	if ctx.Err() != nil {
+		if r.ctx.Err() == nil {
+			return nil, errAttemptDeadline
+		}
 		return nil, ctx.Err()
 	}
 	return raw, err
@@ -132,6 +167,10 @@ func (r *Run) wait(name string, duration time.Duration, kind string) (json.RawMe
 	entry := state.History[name]
 	if entry.Resolved {
 		return entry.Value, nil
+	}
+	if r.checking {
+		r.park = suspension{Name: name}
+		return nil, errSuspended
 	}
 	var park suspension
 	var result historyEntry
@@ -154,10 +193,7 @@ func (r *Run) wait(name string, duration time.Duration, kind string) (json.RawMe
 				result.Value = value
 			}
 		}
-		if current.History == nil {
-			current.History = make(map[string]historyEntry)
-		}
-		current.History[name] = result
+		saveOperation(current, name, result)
 	})
 	if err != nil {
 		r.storeErr = err
@@ -173,6 +209,9 @@ func (r *Run) wait(name string, duration time.Duration, kind string) (json.RawMe
 // operation reserves a name for this advance and verifies the replay accepts
 // the durable operation previously recorded under that name.
 func (r *Run) operation(name, kind string) (runState, error) {
+	if r.replayErr != nil {
+		return runState{}, r.replayErr
+	}
 	if r.storeErr != nil {
 		return runState{}, r.storeErr
 	}
@@ -186,6 +225,9 @@ func (r *Run) operation(name, kind string) (runState, error) {
 		return runState{}, ErrInvalid
 	}
 	r.used[name] = struct{}{}
+	if err := r.checkOperation(name); err != nil {
+		return runState{}, err
+	}
 	state, err := r.operationState(name)
 	if err != nil {
 		r.storeErr = err
@@ -193,7 +235,7 @@ func (r *Run) operation(name, kind string) (runState, error) {
 	}
 	if entry, exists := state.History[name]; exists {
 		if entry.Kind != kind {
-			return runState{}, ErrInvalid
+			return runState{}, r.replayMismatch(name, ErrInvalid)
 		}
 	} else if len(state.History) >= maxEntries {
 		return runState{}, ErrLimit
@@ -204,8 +246,11 @@ func (r *Run) operation(name, kind string) (runState, error) {
 // operationState replays settled checkpoints from the state read for the claim.
 // New effects and writes still verify the latest claim in the store.
 func (r *Run) operationState(name string) (runState, error) {
+	if r.checking {
+		return r.initial, r.ctx.Err()
+	}
 	entry := r.initial.History[name]
-	if entry.Resolved || (entry.Retry == nil && (entry.Kind == "action" || entry.Kind == "result")) {
+	if entry.Resolved || (!entry.Active && entry.Retry == nil && (entry.Kind == "action" || entry.Kind == "result")) {
 		if err := r.ctx.Err(); err != nil {
 			return runState{}, err
 		}
@@ -224,14 +269,14 @@ func (r *Run) operationState(name string) (runState, error) {
 // checkpoint records an operation immediately so a later crash can reuse it.
 func (r *Run) checkpoint(name string, entry historyEntry) error {
 	err := r.save(func(_ *Record, state *runState) {
-		if state.History == nil {
-			state.History = make(map[string]historyEntry)
-		}
-		state.History[name] = entry
+		saveOperation(state, name, entry)
 		if entry.Retry != nil {
 			state.Version = max(state.Version, retryStateVersion)
 			if entry.Retry.Permanent || entry.Retry.Timeout > 0 {
 				state.Version = max(state.Version, extendedStateVersion)
+			}
+			if entry.Retry.MaxBackoff > 0 {
+				state.Version = max(state.Version, guardedStateVersion)
 			}
 		}
 	})

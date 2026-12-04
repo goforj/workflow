@@ -43,6 +43,7 @@ ready "$mysql" mysql -h 127.0.0.1 -uroot -pworkflow-test -e 'SELECT 1'
 WORKFLOW_TEST_POSTGRES_DSN="postgres://postgres:workflow-test@$(docker port "$postgres" 5432/tcp)/postgres?sslmode=disable"
 WORKFLOW_TEST_MYSQL_DSN="root:workflow-test@tcp($(docker port "$mysql" 3306/tcp))/?timeout=5s&readTimeout=15s&writeTimeout=15s"
 export WORKFLOW_TEST_POSTGRES_DSN WORKFLOW_TEST_MYSQL_DSN
+export WORKFLOW_TEST_POSTGRES_CONTAINER="$postgres" WORKFLOW_TEST_MYSQL_CONTAINER="$mysql"
 
 docker exec "$postgres" psql -U postgres -d postgres -At -c 'SHOW server_version'
 docker exec "$mysql" mysql -uroot -pworkflow-test -N -e 'SELECT VERSION()' 2>/dev/null
@@ -52,3 +53,4 @@ for module in driver/postgres driver/mysql; do
 done
 
 go -C examples test -race -count=1 ./database
+WORKFLOW_TEST_LOAD=1 go -C examples test -race -count=1 -v -run '^TestDatabaseLoad$' ./database

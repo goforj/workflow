@@ -64,7 +64,7 @@ func TestTemporalApprovalSurvivesWorkerExit(t *testing.T) {
 	startApprovalWorker(t, queue, noticeFile)
 
 	var outcome Outcome
-	requireError(t, native.Result(ctx, id, &outcome), nil)
+	requireError(t, native.WaitResult(ctx, ref, &outcome), nil)
 	if outcome != (Outcome{ExpenseID: expense.ID, Status: "approved"}) {
 		t.Fatalf("outcome = %+v", outcome)
 	}

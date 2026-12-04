@@ -25,17 +25,10 @@ func main() {
 
 // generate renders a projection and can compare it without modifying the checkout.
 func generate(root string, check bool) error {
-	const example = "/examples/quickstart/main.go"
-	program, err := os.ReadFile(root + example)
-	if err != nil {
-		return err
-	}
-	regions, err := snippets(program)
-	if err != nil {
-		return err
-	}
+	regions := make(map[string]string)
 	for _, name := range []string{
 		"/examples/approval/main.go",
+		"/examples/database/approval.go",
 		"/examples/inbox/main.go",
 		"/examples/operations/main.go",
 		"/examples/temporal/approval/main.go",
@@ -59,7 +52,7 @@ func generate(root string, check bool) error {
 			regions[name] = body
 		}
 	}
-	exampleSource, err := parser.ParseFile(token.NewFileSet(), example, program, parser.ParseComments)
+	exampleSource, err := parser.ParseFile(token.NewFileSet(), root+"/examples/database/main.go", nil, parser.ParseComments)
 	if err != nil {
 		return err
 	}

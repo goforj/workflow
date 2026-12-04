@@ -42,6 +42,11 @@ func (e *Engine) Result(ctx context.Context, id string, destination any) error {
 	if err != nil {
 		return err
 	}
+	return decodeResult(state, destination)
+}
+
+// decodeResult applies the same settlement rules to typed and untyped reads.
+func decodeResult(state runState, destination any) error {
 	if state.Purged {
 		return ErrPurged
 	}

@@ -93,8 +93,10 @@ func recoverApproval(ctx context.Context, out io.Writer, address string) error {
 		return fmt.Errorf("expected a new run for %s, got %+v", failedRef.WorkflowID, replacement)
 	}
 	var outcome Outcome
-	run := sdk.GetWorkflow(ctx, replacement.WorkflowID, replacement.RunID)
-	if err := run.GetWithOptions(ctx, &outcome, client.WorkflowRunGetOptions{DisableFollowingRuns: true}); err != nil {
+	if err := confirmReset(ctx, sdk, failedRef, replacement, options.WorkflowTaskFinishEventID); err != nil {
+		return err
+	}
+	if err := runs.WaitResult(ctx, replacement, &outcome); err != nil {
 		return err
 	}
 	if outcome != (Outcome{ExpenseID: expense.ID, Status: "approved"}) || notifications.Load() != 1 || exports.Load() != 4 {
@@ -113,6 +115,26 @@ func recoverApproval(ctx context.Context, out io.Writer, address string) error {
 	_, err = fmt.Fprintf(out, "Recovered %s in a new run after %d total export attempts\nSent %d approval notification\n",
 		outcome.ExpenseID, exports.Load(), notifications.Load())
 	return err
+}
+
+// confirmReset verifies the history marker an operator can use after losing a reset response.
+func confirmReset(ctx context.Context, sdk client.Client, original, replacement temporal.ExecutionRef, boundary int64) error {
+	history := sdk.GetWorkflowHistory(ctx, replacement.WorkflowID, replacement.RunID, false, enums.HISTORY_EVENT_FILTER_TYPE_ALL_EVENT)
+	for history.HasNext() {
+		event, err := history.Next()
+		if err != nil {
+			return err
+		}
+		if event.GetEventId() >= boundary {
+			reset := event.GetWorkflowTaskFailedEventAttributes()
+			if event.GetEventId() == boundary && reset.GetCause() == enums.WORKFLOW_TASK_FAILED_CAUSE_RESET_WORKFLOW &&
+				reset.GetBaseRunId() == original.RunID && reset.GetNewRunId() == replacement.RunID {
+				return nil
+			}
+			break
+		}
+	}
+	return fmt.Errorf("reset marker for %s at event %d: %w", replacement.RunID, boundary, workflow.ErrState)
 }
 
 // failedExport chooses the workflow task that first scheduled the exhausted activity.

@@ -89,7 +89,8 @@ func TestDatabaseQueueRecovery(t *testing.T) {
 			}
 			producer := queueEngine(t, db, clock, actions, true)
 			const id = "EXP-42"
-			require(t, producer.Start(ctx, id, approvalDefinition, id), nil)
+			_, err := expenseApproval.Start(ctx, producer, id, id)
+			require(t, err, nil)
 			if !t.Run("original worker", func(t *testing.T) {
 				_, adapter := queueWorker(t, queueEngine(t, db, clock, actions, false))
 				require(t, adapter.DispatchDue(ctx, 1), nil)
@@ -127,7 +128,7 @@ func TestDatabaseQueueRecovery(t *testing.T) {
 			awaitRun(t, ctx, producer, id, workflow.Waiting, "export expense")
 			base = base.Add(approvalRetryDelay)
 			require(t, adapter.DispatchDue(ctx, 1), nil)
-			failed, err := producer.InspectRun(ctx, id)
+			failed, err := producer.InspectRevision(ctx, id)
 			require(t, err, nil)
 			exhausted := slices.ContainsFunc(failed.Checkpoints, func(step workflow.CheckpointSummary) bool {
 				return step.Name == "export expense" && step.Status == workflow.CheckpointExhausted && step.FailedAttempts == 2
@@ -135,11 +136,16 @@ func TestDatabaseQueueRecovery(t *testing.T) {
 			if failed.Run.Status != workflow.Failed || !exhausted {
 				t.Fatalf("operator inspection did not show the exhausted step: %+v", failed)
 			}
+			var diagnostic bytes.Buffer
+			require(t, diagnose(ctx, producer, id, &diagnostic), nil)
+			if !strings.Contains(diagnostic.String(), "export expense exhausted attempts=2/2") {
+				t.Fatalf("operator output = %q", diagnostic.String())
+			}
 			ledgerAvailable = true
-			require(t, producer.RetryWithID(ctx, id, "ledger-restored"), nil)
+			require(t, producer.RetryFailed(ctx, id, failed.Revision, "ledger-restored"), nil)
 			require(t, adapter.DispatchDue(ctx, 1), nil)
-			var result []string
-			require(t, producer.Result(ctx, id, &result), nil)
+			result, err := expenseApproval.Result(ctx, producer, id)
+			require(t, err, nil)
 			if !slices.Equal(result, []string{"Priya", "Alex"}) || notices != 1 || exports != 3 {
 				t.Fatalf("result = %v, notifications = %d, attempts = %d", result, notices, exports)
 			}
@@ -148,8 +154,10 @@ func TestDatabaseQueueRecovery(t *testing.T) {
 			if removed != 1 {
 				t.Fatalf("pruned %d runs, want 1", removed)
 			}
-			require(t, producer.Result(ctx, id, &result), workflow.ErrPurged)
-			require(t, producer.Start(ctx, id, approvalDefinition, id), workflow.ErrPurged)
+			_, err = expenseApproval.Result(ctx, producer, id)
+			require(t, err, workflow.ErrPurged)
+			_, err = expenseApproval.Start(ctx, producer, id, id)
+			require(t, err, workflow.ErrPurged)
 		})
 	}
 }
@@ -224,7 +232,7 @@ func queueEngine(t *testing.T, db database, clock workflow.Config, actions appro
 	t.Cleanup(func() { require(t, closeStore(), nil) })
 	engine, err := workflow.New(store, clock)
 	require(t, err, nil)
-	require(t, workflow.RegisterResult(engine, approvalDefinition, actions.run), nil)
+	require(t, expenseApproval.Register(engine, actions.run), nil)
 	return engine
 }
 

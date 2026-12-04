@@ -27,6 +27,9 @@ jobs:
       - name: Test against PostgreSQL and MySQL
         if: matrix.go-version == 'stable'
         run: make test-sql
+      - name: Test Queue recovery against Redis
+        if: matrix.go-version == 'stable'
+        run: make test-redis
       - name: Test against Temporal
         if: matrix.go-version == 'stable'
         run: make test-temporal

@@ -10,11 +10,32 @@ import (
 // ErrAttemptsExhausted indicates that a step spent its configured attempts.
 var ErrAttemptsExhausted = errors.New("workflow: step attempts exhausted")
 
+// ErrStepFailed indicates that a step with one attempt failed.
+var ErrStepFailed = errors.New("workflow: step failed")
+
 // ErrPermanent identifies a step failure that stopped automatic retries.
-// Its original cause is available only on the advance that ran the callback.
+// Both live execution and replay return this category without provider text.
 var ErrPermanent = errors.New("workflow: permanent step failure")
 
 var errStepTimeout = fmt.Errorf("%w: step timeout must be shorter than the worker lease", ErrInvalid)
+var errStepEncoding = errors.New("workflow: invalid step output")
+var errAttemptDeadline = errors.New("workflow: step attempt deadline exceeded")
+
+// StepFailureCode identifies a redacted callback failure for operators.
+type StepFailureCode string
+
+const (
+	// StepError identifies an ordinary callback failure.
+	StepError StepFailureCode = "error"
+	// StepDeadline identifies a callback that exceeded its configured attempt budget.
+	StepDeadline StepFailureCode = "deadline"
+	// StepPermanent identifies a callback failure that stopped automatic retries.
+	StepPermanent StepFailureCode = "permanent"
+	// StepInterrupted identifies an interrupted claim observed by this process.
+	StepInterrupted StepFailureCode = "interrupted"
+	// StepPanicked identifies a callback that did not return normally.
+	StepPanicked StepFailureCode = "panic"
+)
 
 // Permanent wraps a step error to stop automatic retries. An operator can
 // still retry the failed run after correcting the cause. Permanent(nil) is nil.
@@ -27,10 +48,11 @@ func Permanent(err error) error {
 
 // StepOption configures a checkpoint's execution policy.
 type StepOption struct {
-	attempts int
-	backoff  time.Duration
-	timeout  time.Duration
-	deadline bool
+	attempts   int
+	backoff    time.Duration
+	maxBackoff time.Duration
+	timeout    time.Duration
+	deadline   bool
 }
 
 // WithRetry sets a step's total attempts and delay between failures. Use a
@@ -38,6 +60,15 @@ type StepOption struct {
 // parks during backoff and the saved policy applies until the step settles.
 func WithRetry(attempts int, backoff time.Duration) StepOption {
 	return StepOption{attempts: attempts, backoff: backoff}
+}
+
+// WithRetryBackoff doubles the delay after each failure up to maximum.
+// Both delays must be positive, and attempts includes the initial call.
+func WithRetryBackoff(attempts int, initial, maximum time.Duration) StepOption {
+	if maximum <= 0 {
+		return StepOption{}
+	}
+	return StepOption{attempts: attempts, backoff: initial, maxBackoff: maximum}
 }
 
 // WithTimeout limits each attempt through its context. Use a positive timeout
@@ -48,12 +79,15 @@ func WithTimeout(timeout time.Duration) StepOption {
 }
 
 type stepRetry struct {
-	Attempts  int           `json:"attempts"`
-	Failures  int           `json:"failures"`
-	Backoff   time.Duration `json:"backoff"`
-	Next      time.Time     `json:"next"`
-	Timeout   time.Duration `json:"timeout,omitempty"`
-	Permanent bool          `json:"permanent,omitempty"`
+	Attempts   int           `json:"attempts"`
+	Failures   int           `json:"failures"`
+	Backoff    time.Duration `json:"backoff"`
+	MaxBackoff time.Duration `json:"max_backoff,omitempty"`
+	Next       time.Time     `json:"next"`
+	Timeout    time.Duration `json:"timeout,omitempty"`
+	Permanent  bool          `json:"permanent,omitempty"`
+	Output     string        `json:"output_error,omitempty"`
+	Deadline   bool          `json:"attempt_deadline,omitempty"`
 }
 
 // stepRetry keeps the retry policy stable once a failed attempt has committed.
@@ -61,10 +95,10 @@ func (r *Run) stepRetry(name string, entry historyEntry, options []StepOption) (
 	if entry.Retry != nil {
 		retry := *entry.Retry
 		if retry.Permanent {
-			return stepRetry{}, ErrPermanent
+			return stepRetry{}, retry.permanentError()
 		}
 		if retry.Failures >= retry.Attempts {
-			return stepRetry{}, ErrAttemptsExhausted
+			return stepRetry{}, retry.exhausted()
 		}
 		if retry.Next.After(r.engine.now()) {
 			r.park = suspension{Name: name, Deadline: retry.Next}
@@ -81,13 +115,51 @@ func (r *Run) stepRetry(name string, entry historyEntry, options []StepOption) (
 			retry.Timeout = option.timeout
 			continue
 		}
-		if option.attempts < 1 || option.backoff <= 0 || retry.Backoff != 0 {
+		if option.attempts < 1 || option.backoff <= 0 || retry.Backoff != 0 || (option.maxBackoff > 0 && option.maxBackoff < option.backoff) {
 			return stepRetry{}, ErrInvalid
 		}
 		retry.Attempts = option.attempts
 		retry.Backoff = option.backoff
+		retry.MaxBackoff = option.maxBackoff
+	}
+	if r.initial.Guarded && retry.Timeout == 0 {
+		retry.Timeout = r.engine.lease / 2
 	}
 	return retry, nil
+}
+
+// exhausted returns the same redacted error for a failed attempt and its replay.
+func (retry stepRetry) exhausted() error {
+	if retry.Attempts == 1 {
+		return ErrStepFailed
+	}
+	return ErrAttemptsExhausted
+}
+
+// permanentError preserves safe workflow validation categories across replay.
+func (retry stepRetry) permanentError() error {
+	switch retry.Output {
+	case "limit":
+		return errors.Join(ErrPermanent, ErrLimit)
+	case "invalid":
+		return errors.Join(ErrPermanent, ErrInvalid)
+	default:
+		return ErrPermanent
+	}
+}
+
+// classifyStepFailure describes a callback outcome without exposing its error details.
+func classifyStepFailure(err error) StepFailureCode {
+	switch {
+	case err == nil:
+		return ""
+	case errors.Is(err, errAttemptDeadline):
+		return StepDeadline
+	case errors.Is(err, ErrPermanent):
+		return StepPermanent
+	default:
+		return StepError
+	}
 }
 
 // stepContext gives external calls the step's identity and per-attempt budget.
@@ -106,22 +178,29 @@ func (r *Run) retryStep(name, kind string, retry stepRetry, cause error) error {
 		return cause
 	}
 	retry.Permanent = errors.Is(cause, ErrPermanent)
-	if retry.Attempts == 1 && !retry.Permanent {
-		return cause
+	retry.Deadline = errors.Is(cause, errAttemptDeadline)
+	if errors.Is(cause, errStepEncoding) {
+		retry.Output = "invalid"
+		if errors.Is(cause, ErrLimit) {
+			retry.Output = "limit"
+		}
 	}
 	retry.Failures++
 	retry.Next = time.Time{}
 	if !retry.Permanent && retry.Failures < retry.Attempts {
 		retry.Next = r.engine.now().UTC().Add(retry.Backoff)
+		if retry.MaxBackoff > 0 {
+			retry.Backoff += min(retry.Backoff, retry.MaxBackoff-retry.Backoff)
+		}
 	}
 	if err := r.checkpoint(name, historyEntry{Kind: kind, Retry: &retry}); err != nil {
 		return err
 	}
 	if retry.Permanent {
-		return cause
+		return retry.permanentError()
 	}
 	if retry.Next.IsZero() {
-		return errors.Join(ErrAttemptsExhausted, cause)
+		return retry.exhausted()
 	}
 	r.park = suspension{Name: name, Deadline: retry.Next}
 	return errSuspended

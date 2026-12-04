@@ -72,6 +72,8 @@ func TestHarnessReportsFailures(t *testing.T) {
 		{"start run", func() { h.Start("unknown", "missing", 1) }},
 		{"cannot move backward", func() { h.Travel(-time.Second) }},
 		{"want waiting", func() { run.RequireStatus(workflow.Waiting) }},
+		{"want waiting for", func() { run.RequireWait("later", time.Time{}) }},
+		{"no checkpoint", func() { run.RequireAttempts("missing", 0, 0) }},
 		{"completed run has no result", func() { run.Result(new(int)) }},
 	} {
 		func() {

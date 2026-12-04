@@ -45,6 +45,16 @@ func (h *Harness) Start(id, definition string, input any) *Run {
 	return run
 }
 
+// StartDefinition saves typed input and drives its first advance with replay checks enabled.
+func StartDefinition[I, O any](h *Harness, definition workflow.Definition[I, O], id string, input I) *Run {
+	h.t.Helper()
+	_, err := definition.Start(h.t.Context(), h.engine, id, input)
+	h.require(err, "start run %q", id)
+	run := &Run{harness: h, id: id}
+	run.Advance()
+	return run
+}
+
 // Travel moves the workflow clock forward without executing any runs.
 func (h *Harness) Travel(elapsed time.Duration) {
 	h.t.Helper()
@@ -101,6 +111,32 @@ func (r *Run) RequireStatus(want workflow.Status) {
 	if got := r.Inspect(); got.Status != want {
 		r.harness.t.Fatalf("run %q status = %s, want %s (failure %q)", r.id, got.Status, want, got.Failure)
 	}
+}
+
+// RequireWait checks the named wait. A zero due time means the run has no timer.
+func (r *Run) RequireWait(name string, due time.Time) {
+	r.harness.t.Helper()
+	got := r.Inspect()
+	if got.Status != workflow.Waiting || got.WaitingFor != name || !got.DueAt.Equal(due) {
+		r.harness.t.Fatalf("run %q = %s, wait %q due %v, want waiting for %q due %v", r.id, got.Status, got.WaitingFor, got.DueAt, name, due)
+	}
+}
+
+// RequireAttempts checks the failed and configured attempts on a saved failure.
+func (r *Run) RequireAttempts(name string, failed, limit int) {
+	h := r.harness
+	h.t.Helper()
+	view, err := h.engine.InspectRun(h.t.Context(), r.id)
+	h.require(err, "inspect checkpoints for %q", r.id)
+	for _, checkpoint := range view.Checkpoints {
+		if checkpoint.Name == name {
+			if checkpoint.FailedAttempts != failed || checkpoint.MaxAttempts != limit {
+				h.t.Fatalf("checkpoint %q attempts = %d/%d, want %d/%d", name, checkpoint.FailedAttempts, checkpoint.MaxAttempts, failed, limit)
+			}
+			return
+		}
+	}
+	h.t.Fatalf("run %q has no checkpoint %q", r.id, name)
 }
 
 // Result reads the completed run's saved result into a non-nil pointer.

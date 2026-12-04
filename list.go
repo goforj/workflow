@@ -38,34 +38,62 @@ type RunPage struct {
 // RunScanner. Zero PageSize examines 50 records. The maximum is 200. Each page
 // reads the current store, so inserts and status changes can appear between calls.
 func (e *Engine) ListRuns(ctx context.Context, options ListOptions) (RunPage, error) {
+	page, err := e.listRuns(ctx, options, false)
+	return page.RunPage, err
+}
+
+// RunIssue identifies an unreadable run encountered during operator discovery.
+type RunIssue struct {
+	ID  string
+	Err error
+}
+
+// RunSearchPage contains matches and unreadable records from one bounded scan.
+type RunSearchPage struct {
+	RunPage
+	Skipped []RunIssue
+}
+
+// SearchRuns lists runs and reports unreadable records without blocking later pages.
+func (e *Engine) SearchRuns(ctx context.Context, options ListOptions) (RunSearchPage, error) {
+	return e.listRuns(ctx, options, true)
+}
+
+// listRuns shares filtering and cursor behavior between strict and tolerant scans.
+func (e *Engine) listRuns(ctx context.Context, options ListOptions, skipUnreadable bool) (RunSearchPage, error) {
 	if options.PageSize < 0 || options.PageSize > 200 ||
-		(options.AfterID != "" && !validName(options.AfterID)) ||
+		(!skipUnreadable && options.AfterID != "" && !validName(options.AfterID)) ||
 		(options.Definition != "" && !validName(options.Definition)) ||
 		(options.Status != "" && !validStatus(options.Status)) {
-		return RunPage{}, ErrInvalid
+		return RunSearchPage{}, ErrInvalid
 	}
 	scanner, ok := e.store.(RunScanner)
 	if !ok {
-		return RunPage{}, ErrUnsupported
+		return RunSearchPage{}, ErrUnsupported
 	}
 	limit := options.PageSize
 	if limit == 0 {
 		limit = 50
 	}
-	page := RunPage{Runs: make([]Snapshot, 0, limit)}
+	page := RunSearchPage{RunPage: RunPage{Runs: make([]Snapshot, 0, limit)}}
 	last, examined := options.AfterID, 0
 	err := scanner.Scan(ctx, options.AfterID, limit+1, func(record Record) error {
-		if examined > limit || !validName(record.ID) || record.ID <= last {
+		if examined > limit || record.ID <= last || (!skipUnreadable && !validName(record.ID)) {
 			return ErrState
 		}
 		if examined == limit {
 			page.NextAfterID = last
 		} else {
 			state, err := decodeState(record)
-			if err != nil {
-				return err
+			if !validName(record.ID) || (skipUnreadable && err == nil && (!validName(state.Definition) || !validStatus(state.Status))) {
+				err = ErrState
 			}
-			if (options.Definition == "" || options.Definition == state.Definition) &&
+			if err != nil {
+				if !skipUnreadable {
+					return err
+				}
+				page.Skipped = append(page.Skipped, RunIssue{ID: record.ID, Err: err})
+			} else if (options.Definition == "" || options.Definition == state.Definition) &&
 				(options.Status == "" || options.Status == state.Status) {
 				page.Runs = append(page.Runs, snapshot(record, state))
 			}
@@ -75,7 +103,7 @@ func (e *Engine) ListRuns(ctx context.Context, options ListOptions) (RunPage, er
 		return nil
 	})
 	if err != nil {
-		return RunPage{}, err
+		return RunSearchPage{}, err
 	}
 	return page, nil
 }

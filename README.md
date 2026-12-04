@@ -10,121 +10,50 @@ Write long-running business processes as Go functions. Workflow saves named step
 
 ## Quick start
 
-Start an expense approval in memory, see it wait for a signal, then approve it. Clone the repository and run the example with Go 1.26 or newer.
+Start an expense approval in SQLite, reopen the database, and deliver two reviews. Clone the repository and run the example with Go 1.26 or newer.
 
 ```sh
 git clone https://github.com/goforj/workflow.git
 cd workflow
-go -C examples run ./quickstart
+go -C examples run ./database
 ```
 
 ```text
-Requested approval for EXP-42 from Priya
-EXP-42 is waiting for approval
-Approved EXP-42
+Requested reviews for EXP-42
+Exported EXP-42
+Approved by Priya, then Alex
 ```
 
 ```go
-package main
-
-import (
-	"context"
-	"fmt"
-	"log"
-
-	"github.com/goforj/workflow"
-)
-
-// Expense identifies the expense and who can approve it.
-type Expense struct {
-	ID       string
-	Reviewer string
-}
-
-// Decision is the approval endpoint's reply.
-type Decision struct {
-	Approved bool
-}
-
-const approval = workflow.Signal[Decision]("approval")
-
-// main starts an expense approval, delivers the signal, and advances the run again.
-func main() {
-	ctx := context.Background()
-
-	// Keep runs and checkpoints in memory for this single-process example.
-	engine, err := workflow.New(workflow.NewMemoryStore(), workflow.Config{})
-	if err != nil {
-		log.Fatal(err)
-	}
-
-	// The definition name tells the engine which function to call on each advance.
-	if err := workflow.Register(engine, "expense-approval", func(run *workflow.Run, expense Expense) error {
-		// Do records a checkpoint after the notification succeeds.
-		if err := run.Do("request approval", func(context.Context) error {
-			_, err := fmt.Printf("Requested approval for %s from %s\n", expense.ID, expense.Reviewer)
-			// Requested approval for EXP-42 from Priya
-			return err
-		}); err != nil {
-			return err
-		}
-
-		// Return the error from Await so the engine can park the run and free the worker.
-		decision, err := approval.Await(run)
-		if err != nil {
-			return err
-		}
-		if !decision.Approved {
-			return fmt.Errorf("approval declined for %s", expense.ID)
-		}
-		return nil
+func (a approval) run(run *workflow.Run, expense string) ([]string, error) {
+	if err := run.Do("request reviews", func(ctx context.Context) error {
+		// Pass the step's idempotency key to the notification service in an application.
+		return a.notify(ctx, expense)
 	}); err != nil {
-		log.Fatal(err)
+		return nil, err
 	}
-
-	expense := Expense{ID: "EXP-42", Reviewer: "Priya"}
-	// Start saves the expense under a run ID the approval endpoint can use later.
-	if err := engine.Start(ctx, expense.ID, "expense-approval", expense); err != nil {
-		log.Fatal(err)
+	// An expired review is a business result. It should replay without retrying.
+	first, received, err := reviews.NextWithin(run, "first review", 48*time.Hour)
+	if err != nil || !received {
+		return nil, err
 	}
-
-	// This first worker pass sends the notification and reaches the approval wait.
-	if err := engine.Advance(ctx, expense.ID); err != nil {
-		log.Fatal(err)
+	second, received, err := reviews.NextWithin(run, "second review", 48*time.Hour)
+	if err != nil || !received {
+		return nil, err
 	}
-	state, err := engine.Inspect(ctx, expense.ID)
-	if err != nil {
-		log.Fatal(err)
+	if err := run.Do("export expense", func(ctx context.Context) error {
+		return a.export(ctx, expense)
+	}, workflow.WithRetry(2, approvalRetryDelay)); err != nil {
+		return nil, err
 	}
-	fmt.Printf("%s is %s for %s\n", expense.ID, state.Status, state.WaitingFor)
-	// EXP-42 is waiting for approval
-
-	// The approval endpoint sends the same typed signal the workflow is waiting for.
-	if err := approval.Send(ctx, engine, expense.ID, Decision{Approved: true}); err != nil {
-		log.Fatal(err)
-	}
-
-	// Advance calls the function from the top. Do skips the completed
-	// notification, and Await reads the stored signal.
-	if err := engine.Advance(ctx, expense.ID); err != nil {
-		log.Fatal(err)
-	}
-
-	// Check the stored status because Advance can succeed even if the workflow fails.
-	state, err = engine.Inspect(ctx, expense.ID)
-	if err != nil {
-		log.Fatal(err)
-	}
-	if state.Status != workflow.Completed {
-		log.Fatalf("expected completed, got %s", state.Status)
-	}
-	fmt.Printf("Approved %s\n", expense.ID)
-	// Approved EXP-42
+	return []string{first, second}, nil
 }
 
 ```
 
-For an example that reopens a database before delivering the decision, run `go -C examples run ./approval`. [SQLite approval program](examples/approval/main.go)
+The producer starts a typed `Definition` under an application-owned run ID. A worker registers the handler under the same versioned name. `NewWorker` handles polling and shutdown. Keep each external call in a named step and pass its idempotency key to the service it calls. [Run separate producer and worker processes](docs/runtime.md#run-a-database-worker)
+
+For a single-file tour of starting, advancing, and signaling an in-memory run, use `go -C examples run ./quickstart`. [In-memory quickstart](examples/quickstart/main.go)
 
 ## Stores and workers
 
@@ -139,9 +68,7 @@ For an example that reopens a database before delivering the decision, run `go -
 
 The PostgreSQL and MySQL stores borrow a `*sql.DB`. Install the schema with the driver's `Migrate` function or apply `SchemaV1` through your migration tool. [SQL store setup](docs/runtime.md#storage)
 
-Run `go -C examples run ./database` to see a two-review approval resume after reopening its database. Run the same workflow with separate producer and worker commands on SQLite, PostgreSQL, or MySQL. [Database worker example](docs/runtime.md#run-a-database-worker)
-
-Register the workflow definitions each worker can advance. A standalone worker can poll `ListDue` with `RegisteredOnly` and call `Advance` on each candidate. With the Queue adapter, call `Register` before starting workers and run `DispatchDue` periodically from a scheduler. Schedulers sharing the workflow store reserve one publication attempt per due run for 30 seconds by default. After that window, a subsequent scan can rediscover a missed delivery. Run the Queue example with `go -C examples run ./queue`. [Queue worker example](examples/queue/main.go)
+With the Queue adapter, call `Register` before starting workers and run `DispatchDue` periodically from a scheduler. Schedulers sharing the workflow store reserve one publication attempt per due run for 30 seconds by default. After that window, a subsequent scan can rediscover a missed delivery. Run the Queue example with `go -C examples run ./queue`. [Queue worker example](examples/queue/main.go)
 
 ## Temporal
 
@@ -176,8 +103,8 @@ See [Temporal runtime behavior](docs/temporal.md) for run IDs, signals, cancella
 | Group | Functions |
 | ---: | --- |
 | **Define** | [Run.Do](#run-do) · [Wait](#wait) |
-| **Start** | [Register](#register) · [RegisterResult](#register-result) · [Engine.Start](#engine-start) |
-| **Advance** | [Engine.Advance](#engine-advance) · [Engine.Inspect](#engine-inspect) |
+| **Start** | [Definition](#definition) · [Register](#register) · [RegisterResult](#register-result) · [Engine.Start](#engine-start) |
+| **Advance** | [Worker](docs/runtime.md#run-a-database-worker) · [Engine.Advance](#engine-advance) · [Engine.Inspect](#engine-inspect) |
 | **Resume** | [Signal.Send](#signal-send) · [Signal.Await](#signal-await) · [Inbox.Send](#inbox-send) · [Inbox.Next](#inbox-next) · [Engine.Signal](#engine-signal) · [Engine.Due](#engine-due) |
 | **Read output** | [Engine.Result](#engine-result) |
 | **Step policy** | [WithRetry](#with-retry) · [WithTimeout](#with-timeout) · [Permanent](#permanent) · [CurrentStep](#current-step) |
@@ -223,11 +150,17 @@ func approveExpense(run *workflow.Run, expense Expense) (Outcome, error) {
 
 ### Start
 
+<a name="definition"></a>
+
+#### Definition
+
+`workflow.Definition[Input, Output]("expense.reviews.v2")` pairs Go types with a durable name. Call `Register` on the worker, `Start` on the producer, and `Result` to read completed output. `Start` returns `StartedNew` or `StartedExisting`. Runs started this way check saved operation order when a worker resumes them. [Deploy compatible definitions](docs/runtime.md#deploy-workflow-changes)
+
 <a name="register"></a><a name="register-result"></a><a name="engine-start"></a>
 
 #### Register · RegisterResult · Engine.Start
 
-Register a definition under a stable name. Use `Register` for workflows that return only an error, as in the quickstart. Use `RegisterResult` to save the typed value a workflow returns. Start the run with an application-owned ID so callers can repeat the same request if storage acceptance is uncertain.
+Use `Register` for workflows that return only an error, as in the in-memory example. Use `RegisterResult` to save the typed value a workflow returns. Start the run with an application-owned ID so callers can repeat the same request if storage acceptance is uncertain.
 
 ```go
 store, err := sqlite.Open(ctx, path)
@@ -274,11 +207,11 @@ fmt.Printf("EXP-42 is %s for %s\n", state.Status, state.WaitingFor)
 
 #### Signal.Send · Signal.Await
 
-The quick start declares `approval` as a `Signal[Decision]`. The approval endpoint calls `approval.Send(ctx, engine, id, decision)` and the workflow calls `approval.Await(run)`, so both use the same payload type. Use `approval.Wait(run, timeout)` when a deadline should decide the outcome.
+The in-memory example declares `approval` as a `Signal[Decision]`. Both `approval.Send(ctx, engine, id, decision)` and `approval.Await(run)` use the same payload type. Use `approval.Wait(run, timeout)` when a deadline should decide the outcome.
 
 <a name="inbox-send"></a><a name="inbox-next"></a>
 
-#### Inbox.Send · Inbox.Next
+#### Inbox.Send · Inbox.Next · Inbox.NextWithin
 
 Use an inbox when the same run needs several messages, such as two votes. The program declares `votes` as `workflow.Inbox[Vote]("expense votes")`. Name each read checkpoint so replay reuses the same vote. Run `go -C examples run ./inbox` to see the run park between votes. [Inbox program](examples/inbox/main.go)
 
@@ -305,6 +238,8 @@ if err := votes.Send(ctx, engine, id, "vote-732", Vote{Reviewer: "Alex", Decisio
 	return err
 }
 ```
+
+Use `NextWithin` to checkpoint a per-read deadline. It returns a timeout outcome and preserves late messages for later reads. [Inbox deadlines](docs/runtime.md#scheduling-and-recovery)
 
 <a name="engine-signal"></a><a name="engine-due"></a>
 
@@ -354,9 +289,9 @@ Run the [worker operations example](examples/operations/main.go) with `go run ./
 
 <a name="with-retry"></a><a name="with-timeout"></a><a name="permanent"></a><a name="current-step"></a>
 
-#### WithRetry · WithTimeout · Permanent · CurrentStep
+#### WithRetry · WithRetryBackoff · WithTimeout · Permanent · CurrentStep
 
-Give an external call an attempt budget, a per-attempt deadline, and a stable idempotency key. Wrap validation failures with `Permanent` to end automatic retries. While the run waits to retry, it retains checkpoints from earlier steps.
+Give an external call an attempt budget, a per-attempt deadline, and a stable idempotency key. Use `WithRetryBackoff` for capped exponential delays. Wrap validation failures with `Permanent` to end automatic retries. While the run waits to retry, it retains checkpoints from earlier steps.
 
 ```go
 return func(run *workflow.Run, invoice Invoice) error {
@@ -379,9 +314,9 @@ return func(run *workflow.Run, invoice Invoice) error {
 
 <a name="engine-list-runs"></a>
 
-#### Engine.ListRuns
+#### Engine.ListRuns · Engine.SearchRuns
 
-Find failed exports by definition and status. Use `NextAfterID` for subsequent pages, including after a page with no matches.
+Find failed exports by definition and status. Use `NextAfterID` for subsequent pages, including after a page with no matches. Use `SearchRuns` to report unreadable records and continue discovery during an incident.
 
 ```go
 page, err := engine.ListRuns(ctx, workflow.ListOptions{Definition: "invoice.export.v1", Status: workflow.Failed})
@@ -395,12 +330,12 @@ if len(page.Runs) != 1 {
 
 <a name="engine-inspect-run"></a><a name="engine-retry"></a>
 
-#### Engine.InspectRun · Engine.Retry
+#### Engine.InspectRevision · Engine.RetryFailed
 
-Read the run status and saved checkpoints from the same revision. After repairing the dependency, retry the failed run under its existing ID. The worker reuses completed checkpoints and gives failed steps a fresh attempt budget. Use `RetryWithID` when a caller needs to confirm a retry after losing the storage acknowledgement. [Write recovery](docs/runtime.md#recover-a-write-after-a-lost-acknowledgement)
+Read the run status, checkpoint diagnostics, and current revision together. After repairing the dependency, pass that revision and an application-owned command ID to `RetryFailed`. The worker reuses completed checkpoints. Repeat the same request after an unconfirmed commit. [Operator walkthrough](docs/runtime.md#diagnose-a-waiting-or-failed-run)
 
 ```go
-failed, err := engine.InspectRun(ctx, page.Runs[0].ID)
+failed, err := engine.InspectRevision(ctx, page.Runs[0].ID)
 if err != nil {
 	return err
 }
@@ -414,7 +349,7 @@ for _, checkpoint := range failed.Checkpoints {
 	}
 }
 ledgerAvailable = true
-if err := engine.Retry(ctx, failed.Run.ID); err != nil {
+if err := engine.RetryFailed(ctx, failed.Run.ID, failed.Revision, "ledger-restored"); err != nil {
 	return err
 }
 if err := engine.Advance(ctx, failed.Run.ID); err != nil {
@@ -562,6 +497,8 @@ if result != "approved" {
 }
 ```
 
+Use `StubStep` as an injected callback to script failures and successes for one named step. Check the saved attempt budget and wait with `RequireAttempts` and `RequireWait`. [Retry and wait test](workflowtest/step_test.go)
+
 <a name="start-recorder"></a>
 
 ### Record starts in application tests
@@ -588,6 +525,7 @@ if len(calls) != 1 || calls[0].ID != "EXP-42" || calls[0].Definition != "approva
 make test
 make test-race
 make test-sql
+make test-redis
 make test-temporal
 make vet
 make generate

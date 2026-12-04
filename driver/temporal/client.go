@@ -119,19 +119,32 @@ func (c *Client) CancelExecution(ctx context.Context, ref ExecutionRef) error {
 	return translate(c.sdk.CancelWorkflow(ctx, ref.WorkflowID, ref.RunID))
 }
 
-// Result waits for the native result and decodes it into a non-nil pointer.
+// Result waits for the current execution chain and follows linked runs.
 // Pass nil to wait for completion without decoding a value.
 func (c *Client) Result(ctx context.Context, id string, destination any) error {
-	if !validName(id) {
+	if !validName(id) || !resultDestination(destination) {
 		return workflow.ErrInvalid
 	}
-	if destination != nil {
-		value := reflect.ValueOf(destination)
-		if value.Kind() != reflect.Pointer || value.IsNil() {
-			return workflow.ErrInvalid
-		}
-	}
 	return translate(c.sdk.GetWorkflow(ctx, id, "").Get(ctx, destination))
+}
+
+// WaitResult waits for the exact execution's result without following a retry
+// or Continue-As-New. Pass nil to wait without decoding a value.
+func (c *Client) WaitResult(ctx context.Context, ref ExecutionRef, destination any) error {
+	if !validName(ref.WorkflowID) || !validName(ref.RunID) || !resultDestination(destination) {
+		return workflow.ErrInvalid
+	}
+	return translate(c.sdk.GetWorkflow(ctx, ref.WorkflowID, ref.RunID).GetWithOptions(ctx, destination,
+		client.WorkflowRunGetOptions{DisableFollowingRuns: true}))
+}
+
+// resultDestination accepts a result pointer or a wait with no result value.
+func resultDestination(destination any) bool {
+	if destination == nil {
+		return true
+	}
+	value := reflect.ValueOf(destination)
+	return value.Kind() == reflect.Pointer && !value.IsNil()
 }
 
 // snapshotStatus preserves terminal outcomes without exposing native error details.

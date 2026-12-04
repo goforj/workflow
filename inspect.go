@@ -63,25 +63,58 @@ type RunDetails struct {
 // InspectRun describes the last committed run and its checkpoints in name
 // order. It omits inputs, results, signal values, and application error text.
 func (e *Engine) InspectRun(ctx context.Context, id string) (RunDetails, error) {
+	view, err := e.InspectRevision(ctx, id)
+	return view.RunDetails, err
+}
+
+// RunRevision contains a consistent operator view and the revision used by RetryFailed.
+type RunRevision struct {
+	RunDetails
+	Revision     int64
+	ClaimLosses  int
+	Guarded      bool
+	Overdue      time.Duration
+	StepFailures map[string]StepFailureCode
+}
+
+// InspectRevision reads the operator view and revision in one store read.
+func (e *Engine) InspectRevision(ctx context.Context, id string) (RunRevision, error) {
 	record, state, err := e.load(ctx, id)
 	if err != nil {
-		return RunDetails{}, err
+		return RunRevision{}, err
 	}
 	details := RunDetails{
 		Run:         snapshot(record, state),
 		Checkpoints: make([]CheckpointSummary, 0, len(state.History)),
 	}
+	var failures map[string]StepFailureCode
 	for name, entry := range state.History {
 		checkpoint, err := summarizeCheckpoint(name, entry)
 		if err != nil {
-			return RunDetails{}, err
+			return RunRevision{}, err
 		}
 		details.Checkpoints = append(details.Checkpoints, checkpoint)
+		if retry := entry.Retry; retry != nil {
+			if failures == nil {
+				failures = make(map[string]StepFailureCode)
+			}
+			code := StepError
+			if retry.Permanent {
+				code = StepPermanent
+			} else if retry.Deadline {
+				code = StepDeadline
+			}
+			failures[name] = code
+		}
 	}
 	slices.SortFunc(details.Checkpoints, func(a, b CheckpointSummary) int {
 		return strings.Compare(a.Name, b.Name)
 	})
-	return details, nil
+	var overdue time.Duration
+	if !record.DueAt.IsZero() {
+		overdue = max(0, e.now().Sub(record.DueAt))
+	}
+	return RunRevision{RunDetails: details, Revision: record.Revision, ClaimLosses: state.ClaimLosses, Guarded: state.Guarded, Overdue: overdue, StepFailures: failures}, nil
 }
 
 // summarizeCheckpoint exposes only the operation status recorded by the engine.
@@ -89,6 +122,9 @@ func summarizeCheckpoint(name string, entry historyEntry) (CheckpointSummary, er
 	summary := CheckpointSummary{Name: name, Kind: CheckpointKind(entry.Kind), Status: CheckpointCompleted}
 	switch summary.Kind {
 	case CheckpointAction, CheckpointResult:
+		if entry.Active {
+			summary.Status = CheckpointPending
+		}
 		if retry := entry.Retry; retry != nil {
 			summary.FailedAttempts = retry.Failures
 			summary.MaxAttempts = retry.Attempts
@@ -106,6 +142,8 @@ func summarizeCheckpoint(name string, entry historyEntry) (CheckpointSummary, er
 		case !entry.Resolved:
 			summary.Status = CheckpointPending
 		case summary.Kind == CheckpointSignal && len(entry.Value) == 0:
+			summary.Status = CheckpointTimedOut
+		case summary.Kind == CheckpointInbox && !entry.Deadline.IsZero() && entry.Position == 0:
 			summary.Status = CheckpointTimedOut
 		}
 	default:
