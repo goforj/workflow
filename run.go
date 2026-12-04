@@ -92,6 +92,9 @@ func (r *Run) step(name, kind string, work func(context.Context) (json.RawMessag
 		if err != nil {
 			return err
 		}
+		if retry.Timeout >= r.engine.lease {
+			return errStepTimeout
+		}
 		raw, err := r.runStep(name, retry, work)
 		if err != nil {
 			return r.retryStep(name, kind, retry, err)

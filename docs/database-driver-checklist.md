@@ -9,7 +9,7 @@ Mark an item complete when its implementation and acceptance check both pass. Re
 ## 1. Fix recovery before adding shared stores
 
 - [x] Ensure a worker missing a definition leaves the run eligible for a compatible worker. Verify a healthy run still progresses when an unreadable row sits first in the due order. Keep unreadable records available for diagnosis and distinguish corrupt data from a newer state version.
-- [ ] Tie worker and step deadlines to the acquired claim. Test that supported step timeouts spend their retry budget as configured, and that worker shutdown and lease loss preserve recovery. Reject impossible deadline settings or give them a bounded, inspectable outcome.
+- [x] Tie worker and step deadlines to the acquired claim. Test that supported step timeouts spend their retry budget as configured, and that worker shutdown and lease loss preserve recovery. Reject impossible deadline settings or give them a bounded, inspectable outcome.
 - [ ] Bound repeated publication under backlog. Verify later due runs progress under slow consumption and a missed or ambiguous Queue publication remains recoverable.
 - [ ] Verify and document what a caller can establish after a write acknowledgement is lost. Cover a committed start, message, and operator retry. Preserve the distinction between a rejected write and an uncertain result.
 - [ ] Measure storage calls on a replay with a substantial checkpoint history. Bound repeated full-state reads where possible while retaining the claim check before side effects and writes.
@@ -46,4 +46,5 @@ Mark an item complete when its implementation and acceptance check both pass. Re
 - Re-ran the unsupported-definition and unreadable-due-row probes with the race detector on `b1567b4`. Both reproduced the audit findings. This confirms the starting behavior for the first recovery fix.
 - Workers now check definition eligibility before a claim. Memory and SQLite support paged due scans that report unreadable rows. The Queue adapter follows the same scan across polls. The integration target covers independent SQLite connections and Queue delivery past an unreadable row.
 - Go 1.26 passed `make modules-check check-format check-tidy check-generated vet test-race test-integration test-coverage` with 1,228 of 1,228 unit statements covered.
-- First unfinished task. Separate lease loss from step timeout and verify that a supported attempt policy settles or retries at the claim boundary.
+- The worker context uses the remaining claim after claim storage and observer delivery. Four lease, step-timeout, and caller-deadline regressions passed 10 times under the race detector on Go 1.26. Integration tests passed with 1,236 of 1,236 unit statements covered.
+- First unfinished task. Bound repeat Queue publication with a recoverable reservation or equivalent deduplication. Exercise slow consumption, multiple schedulers, and recovery after a missed or ambiguous publication.

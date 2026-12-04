@@ -345,10 +345,17 @@ func (e *Engine) Advance(ctx context.Context, id string) error {
 	}
 	e.emit(ctx, record, state, previous)
 
-	work, cancel := context.WithTimeout(ctx, e.lease)
+	remaining := record.DueAt.Sub(e.now())
+	if remaining <= 0 {
+		return ErrLeaseLost
+	}
+	work, cancel := context.WithTimeoutCause(ctx, remaining, ErrLeaseLost)
 	defer cancel()
 	run := &Run{engine: e, ctx: work, id: record.ID, claim: state.Claim, used: make(map[string]struct{})}
 	result, failure := invoke(handle, run, state.Input)
+	if context.Cause(work) == ErrLeaseLost {
+		return ErrLeaseLost
+	}
 	if run.storeErr != nil {
 		return run.storeErr
 	}
@@ -390,6 +397,8 @@ func invoke(handle definition, run *Run, input json.RawMessage) (result json.Raw
 		return result, ""
 	case errors.Is(err, errSuspended):
 		return nil, ""
+	case errors.Is(err, errStepTimeout):
+		return nil, "step timeout must be shorter than the worker lease"
 	case errors.Is(err, ErrPermanent):
 		return nil, "step failed permanently"
 	case errors.Is(err, ErrAttemptsExhausted):

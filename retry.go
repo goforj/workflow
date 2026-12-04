@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 )
 
@@ -12,6 +13,8 @@ var ErrAttemptsExhausted = errors.New("workflow: step attempts exhausted")
 // ErrPermanent identifies a step failure that stopped automatic retries.
 // Its original cause is available only on the advance that ran the callback.
 var ErrPermanent = errors.New("workflow: permanent step failure")
+
+var errStepTimeout = fmt.Errorf("%w: step timeout must be shorter than the worker lease", ErrInvalid)
 
 // Permanent wraps a step error to stop automatic retries. An operator can
 // still retry the failed run after correcting the cause. Permanent(nil) is nil.
@@ -37,8 +40,9 @@ func WithRetry(attempts int, backoff time.Duration) StepOption {
 	return StepOption{attempts: attempts, backoff: backoff}
 }
 
-// WithTimeout limits each attempt through its context. The callback must honor
-// cancellation. The worker's context and remaining lease can end it earlier.
+// WithTimeout limits each attempt through its context. Use a positive timeout
+// shorter than the worker lease. Callbacks must honor cancellation because a
+// worker shutdown or the remaining lease can end an attempt earlier.
 func WithTimeout(timeout time.Duration) StepOption {
 	return StepOption{timeout: timeout, deadline: true}
 }
