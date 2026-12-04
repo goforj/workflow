@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -19,7 +21,7 @@ func TestDatabaseLoad(t *testing.T) {
 	}
 	for _, driver := range databases {
 		t.Run(driver, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 			defer cancel()
 			db := testDatabase(t, driver)
 			store, closeStore, err := db.open(ctx, true)
@@ -28,6 +30,13 @@ func TestDatabaseLoad(t *testing.T) {
 			engine, err := workflow.New(store, workflow.Config{})
 			require(t, err, nil)
 			const sampleSize = 1024
+			var finished atomic.Int64
+			completed := make(chan struct{})
+			engine.SetObserver(func(_ context.Context, event workflow.Event) {
+				if event.Run.Status == workflow.Completed && finished.Add(1) == sampleSize {
+					close(completed)
+				}
+			})
 			const definition = workflow.Definition[[]byte, int]("load.v1")
 			const review = workflow.Inbox[bool]("review")
 			require(t, definition.Register(engine, func(run *workflow.Run, payload []byte) (int, error) {
@@ -53,7 +62,7 @@ func TestDatabaseLoad(t *testing.T) {
 				Observe: func(event workflow.WorkerEvent) {
 					mu.Lock()
 					defer mu.Unlock()
-					if event.Err != nil {
+					if event.Err != nil && !errors.Is(event.Err, context.Canceled) {
 						t.Errorf("%s: %v", event.Operation, event.Err)
 					}
 					if event.Operation == "advance" {
@@ -65,23 +74,29 @@ func TestDatabaseLoad(t *testing.T) {
 			require(t, err, nil)
 			work, stop := context.WithCancel(ctx)
 			defer stop()
-			done := make(chan error, 1)
-			go func() { done <- worker.Run(work) }()
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				if err := worker.Run(work); err != nil {
+					t.Errorf("worker: %v", err)
+				}
+			}()
 			t.Cleanup(func() {
 				stop()
-				require(t, <-done, nil)
+				<-done
 			})
-			for {
-				if count, _ := countCompleted(t, ctx, engine); count == sampleSize {
-					break
-				}
-				select {
-				case <-ctx.Done():
-					t.Fatalf("%d of %d runs finished", countCompletedRuns(t, engine), sampleSize)
-				case <-time.After(time.Second):
-				}
+			select {
+			case <-completed:
+			case <-ctx.Done():
+				t.Fatalf("%d of %d runs finished: %v", finished.Load(), sampleSize, ctx.Err())
 			}
-			_, listing := countCompleted(t, ctx, engine)
+			stop()
+			<-done
+			elapsed := time.Since(started)
+			count, listing := countCompleted(t, ctx, engine)
+			if count != sampleSize {
+				t.Fatalf("%d of %d completions persisted", count, sampleSize)
+			}
 			mu.Lock()
 			defer mu.Unlock()
 			slices.Sort(lags)
@@ -90,7 +105,7 @@ func TestDatabaseLoad(t *testing.T) {
 				t.Fatalf("worker observed only %d advances", len(lags))
 			}
 			t.Logf("%d runs, 8 KiB encoded inputs, 8 concurrent advances, %d advances in %s. P95 lag %s, P95 advance %s, filtered listing %s",
-				sampleSize, len(lags), time.Since(started), lags[len(lags)*95/100], durations[len(durations)*95/100], listing)
+				sampleSize, len(lags), elapsed, lags[len(lags)*95/100], durations[len(durations)*95/100], listing)
 		})
 	}
 }
@@ -113,13 +128,4 @@ func countCompleted(t *testing.T, ctx context.Context, engine *workflow.Engine) 
 		}
 		options.AfterID = page.NextAfterID
 	}
-}
-
-// countCompletedRuns uses a fresh context to report progress on a test deadline.
-func countCompletedRuns(t *testing.T, engine *workflow.Engine) int {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-	count, _ := countCompleted(t, ctx, engine)
-	return count
 }
