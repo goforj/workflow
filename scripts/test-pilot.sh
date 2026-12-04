@@ -66,6 +66,7 @@ until [ "$(docker exec "$primary" psql -U postgres -d postgres -Atq -c "SELECT c
 done
 
 export WORKFLOW_PILOT_PRIMARY="$primary" WORKFLOW_PILOT_STANDBY="$standby"
-export WORKFLOW_PILOT_PRIMARY_DSN="postgres://postgres:workflow-pilot@$(docker port "$primary" 5432/tcp)/postgres?sslmode=disable"
-export WORKFLOW_PILOT_STANDBY_DSN="postgres://postgres:workflow-pilot@$(docker port "$standby" 5432/tcp)/postgres?sslmode=disable"
+primary_address=$(docker port "$primary" 5432/tcp)
+standby_address=$(docker port "$standby" 5432/tcp)
+export WORKFLOW_PILOT_DSN="postgres://postgres:workflow-pilot@$primary_address,$standby_address/postgres?sslmode=disable&target_session_attrs=read-write"
 go -C examples test -race -count=1 -v -run '^TestPostgresApprovalPilot$' ./database

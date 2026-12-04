@@ -15,7 +15,7 @@ make test-temporal
 
 Call `workflowtest.CheckStore(t.Context(), store)` with an empty disposable instance for the base contract. Use `workflowtest.CheckSharedStore` and `workflowtest.CheckSharedRetention` with independent connections to one disposable store for concurrency, key ordering, and stale retention candidates.
 
-`test-pilot` stages authenticated expense requests through the SQLite application outbox. Two independent PostgreSQL worker pools process the approvals against a seeded store. The test kills a worker after the ledger acknowledges a write, promotes a synchronous standby, and runs both definition versions. It verifies the original decisions and a single ledger effect per idempotency key. For this disposable fixture the default limits are five seconds for p95 admission lag and fifteen seconds for failover recovery. Override them with `WORKFLOW_PILOT_ADMISSION_LIMIT` and `WORKFLOW_PILOT_RECOVERY_LIMIT` as Go durations.
+`test-pilot` stages authenticated expense requests through the SQLite application outbox. Two independent PostgreSQL worker pools process the approvals against a seeded store. The test kills a worker after the ledger acknowledges a write and promotes a synchronous standby. The producer reconnects through its existing pool and the same multi-host DSN. The replacement worker runs both definition versions. The test verifies the original decisions and a single ledger effect per idempotency key. The fixture defaults to five seconds for p95 admission lag and fifteen seconds for failover recovery. Override them with `WORKFLOW_PILOT_ADMISSION_LIMIT` and `WORKFLOW_PILOT_RECOVERY_LIMIT` as Go durations.
 
 ## Release modules
 

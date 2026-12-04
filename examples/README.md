@@ -24,4 +24,12 @@ The in-memory quickstart calls `Advance` directly. The SQLite quickstart uses `N
 
 ## More examples
 
-[Intake](intake) · [Database workers](database) · [Queue delivery](queue) · [Multiple replies](inbox) · [Operations](operations) · [Temporal](temporal/approval)
+### Split the producer and worker
+
+Send an authenticated expense request through an outbox. The producer registers the message schema and submits the run with a stable ID. A database worker on a separate connection registers the handler and records one review request using the step's idempotency key. The test retries a start and a review whose acknowledgements were lost. [Producer and worker wiring](intake/intake_test.go)
+
+```sh
+go -C examples test -run '^TestIntakeCommitsBeforeSubmission$' -v ./intake
+```
+
+[Database workers](database) · [Queue delivery](queue) · [Multiple replies](inbox) · [Operations](operations) · [Temporal](temporal/approval)

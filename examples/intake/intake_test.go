@@ -15,21 +15,21 @@ import (
 	"github.com/goforj/workflow/driver/sqlite"
 )
 
-// TestIntakeCommitsBeforeSubmission checks rollback and recovery from lost start and review responses.
+// TestIntakeCommitsBeforeSubmission runs an approval with separate producer and worker connections.
 func TestIntakeCommitsBeforeSubmission(t *testing.T) {
-	ctx := t.Context()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
 	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "app.db"))
 	require(t, err, nil)
 	t.Cleanup(func() { require(t, db.Close(), nil) })
 	_, err = db.ExecContext(ctx, Schema+`
+		CREATE TABLE review_requests (step_key TEXT PRIMARY KEY, expense_id TEXT NOT NULL);
 		CREATE TRIGGER reject_outbox BEFORE INSERT ON outbox
 		BEGIN SELECT RAISE(ABORT, 'simulated write failure'); END`)
 	require(t, err, nil)
-	store, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "runs.db"))
-	require(t, err, nil)
-	t.Cleanup(func() { require(t, store.Close(), nil) })
-	engine, err := workflow.New(store, workflow.Config{})
-	require(t, err, nil)
+	runsFile := filepath.Join(t.TempDir(), "runs.db")
+	producer := openIntakeEngine(t, ctx, runsFile)
+	workerEngine := openIntakeEngine(t, ctx, runsFile)
 
 	handler := Handler(db, "example-token")
 	post := func(token string, body string, want int) {
@@ -59,20 +59,33 @@ func TestIntakeCommitsBeforeSubmission(t *testing.T) {
 
 	const approve = workflow.Definition[Expense, bool]("approve.v1")
 	const decisions = workflow.Inbox[string]("reviews.v1")
-	require(t, engine.RegisterMessages(string(approve), decisions.Schema()), nil)
-	require(t, approve.Register(engine, func(run *workflow.Run, _ Expense) (bool, error) {
+	require(t, producer.RegisterMessages(string(approve), decisions.Schema()), nil)
+	require(t, approve.Register(workerEngine, func(run *workflow.Run, expense Expense) (bool, error) {
+		if err := run.Do("request review", func(ctx context.Context) error {
+			info, ok := workflow.CurrentStep(ctx)
+			if !ok {
+				return errors.New("missing workflow step key")
+			}
+			// The application database deduplicates a replay of the external write.
+			_, err := db.ExecContext(ctx, `
+				INSERT INTO review_requests (step_key, expense_id) VALUES (?, ?)
+				ON CONFLICT (step_key) DO NOTHING`, info.Key, expense.ID)
+			return err
+		}); err != nil {
+			return false, err
+		}
 		decision, err := decisions.Next(run, "review")
 		return decision == "approved", err
 	}), nil)
 	start := func(ctx context.Context, expense Expense) error {
-		outcome, err := approve.Start(ctx, engine, expense.ID, expense)
+		outcome, err := approve.Start(ctx, producer, expense.ID, expense)
 		if err == nil && outcome == workflow.StartedNew {
 			// Simulate the relay losing the response before it acknowledges the outbox entry.
 			return workflow.ErrCommitUnknown
 		}
 		return err
 	}
-	_, err = engine.Inspect(ctx, "EXP-42")
+	_, err = producer.Inspect(ctx, "EXP-42")
 	require(t, err, workflow.ErrNotFound)
 	clock := time.Unix(10, 0)
 	now := func() time.Time { return clock }
@@ -95,10 +108,40 @@ func TestIntakeCommitsBeforeSubmission(t *testing.T) {
 		t.Fatal("delivered entry was submitted again")
 	}
 
-	require(t, engine.Advance(ctx, "EXP-42"), nil)
+	transitions := make(chan workflow.Status, 2)
+	workerEngine.SetObserver(func(_ context.Context, event workflow.Event) {
+		if event.Run.Status == workflow.Waiting || event.Run.Status == workflow.Completed {
+			select {
+			case transitions <- event.Run.Status:
+			default:
+				t.Error("unexpected extra workflow transition")
+			}
+		}
+	})
+	worker, err := workflow.NewWorker(workerEngine, workflow.WorkerConfig{PollMin: 10 * time.Millisecond, PollMax: 50 * time.Millisecond})
+	require(t, err, nil)
+	work, stop := context.WithCancel(ctx)
+	drained := make(chan error, 1)
+	go func() { drained <- worker.Run(work) }()
+	defer func() {
+		stop()
+		require(t, <-drained, nil)
+	}()
+	await := func(want workflow.Status) {
+		t.Helper()
+		select {
+		case got := <-transitions:
+			if got != want {
+				t.Fatalf("run reached %s, want %s", got, want)
+			}
+		case <-ctx.Done():
+			t.Fatalf("run did not reach %s: %v", want, ctx.Err())
+		}
+	}
+	await(workflow.Waiting)
 	lost := true
 	handler = ReviewHandler("review-token", func(ctx context.Context, review Review) error {
-		err := decisions.Send(ctx, engine, review.RunID, review.MessageID, review.Decision)
+		err := decisions.Send(ctx, producer, review.RunID, review.MessageID, review.Decision)
 		if err == nil && lost {
 			lost = false
 			return workflow.ErrCommitUnknown
@@ -109,14 +152,29 @@ func TestIntakeCommitsBeforeSubmission(t *testing.T) {
 	post("example-token", decision, http.StatusUnauthorized)
 	post("review-token", `{"run_id":"EXP-42","message_id":"review-1","decision":true}`, http.StatusBadRequest)
 	post("review-token", decision, http.StatusServiceUnavailable)
-	require(t, engine.Advance(ctx, "EXP-42"), nil)
+	await(workflow.Completed)
 	post("review-token", decision, http.StatusAccepted)
 	post("review-token", `{"run_id":"EXP-42","message_id":"review-1","decision":"declined"}`, http.StatusConflict)
-	approved, err := approve.Result(ctx, engine, "EXP-42")
+	approved, err := approve.Result(ctx, producer, "EXP-42")
 	require(t, err, nil)
 	if !approved {
 		t.Fatal("the original decision was lost")
 	}
+	require(t, db.QueryRowContext(ctx, "SELECT count(*) FROM review_requests WHERE expense_id = ?", "EXP-42").Scan(&rows), nil)
+	if rows != 1 {
+		t.Fatalf("review requests = %d, want 1", rows)
+	}
+}
+
+// openIntakeEngine gives a producer or worker its own connection to the shared workflow store.
+func openIntakeEngine(t *testing.T, ctx context.Context, file string) *workflow.Engine {
+	t.Helper()
+	store, err := sqlite.Open(ctx, file)
+	require(t, err, nil)
+	t.Cleanup(func() { require(t, store.Close(), nil) })
+	engine, err := workflow.New(store, workflow.Config{})
+	require(t, err, nil)
+	return engine
 }
 
 // TestRelaySkipsRejectedAndBackedOffEntries checks that one bad entry cannot block later starts.

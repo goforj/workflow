@@ -35,13 +35,13 @@ func TestPostgresApprovalPilot(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 	defer cancel()
-	primaryDSN, standbyDSN := os.Getenv("WORKFLOW_PILOT_PRIMARY_DSN"), os.Getenv("WORKFLOW_PILOT_STANDBY_DSN")
+	dsn := os.Getenv("WORKFLOW_PILOT_DSN")
 	ledger, address := openPilotLedger(t, ctx)
-	producer, store := openPilotEngine(t, ctx, primaryDSN, true)
+	producer, store := openPilotEngine(t, ctx, dsn, true)
 	seedPilotHistory(t, ctx, store)
 
-	original, _ := openPilotEngine(t, ctx, primaryDSN, false)
-	replica, _ := openPilotEngine(t, ctx, primaryDSN, false)
+	original, _ := openPilotEngine(t, ctx, dsn, false)
+	replica, _ := openPilotEngine(t, ctx, dsn, false)
 	for _, worker := range []*workflow.Engine{original, replica} {
 		require(t, expenseApproval.Register(worker, pilotActions(address, "").run), nil)
 	}
@@ -56,7 +56,7 @@ func TestPostgresApprovalPilot(t *testing.T) {
 	_, err = expenseApproval.Start(ctx, producer, pilotCrashID, pilotCrashID)
 	require(t, err, nil)
 	sendPilotReviews(t, ctx, producer, pilotCrashID)
-	crashPilotWorker(t, ctx, primaryDSN, address)
+	crashPilotWorker(t, ctx, dsn, address)
 	view, err := producer.InspectRun(ctx, pilotCrashID)
 	require(t, err, nil)
 	if view.Run.Status != workflow.Running || len(view.Checkpoints) != 1 ||
@@ -71,10 +71,10 @@ func TestPostgresApprovalPilot(t *testing.T) {
 		t.Fatalf("stop fixture primary: %v: %s", err, output)
 	}
 	dockerSQL(t, ctx, nil, standby, "pg_ctl", "-D", "/tmp/workflow-standby", "promote", "-w", "-t", "15")
-	replacementProducer, _ := openPilotEngine(t, ctx, standbyDSN, false)
-	awaitRun(t, ctx, replacementProducer, pilotWaitingID, workflow.Waiting, "first review")
+	// The original producer must reconnect using its existing pool and DSN.
+	awaitRun(t, ctx, producer, pilotWaitingID, workflow.Waiting, "first review")
 	// Keep the prior definition registered while the new version admits new work.
-	replacement, _ := openPilotEngine(t, ctx, standbyDSN, false)
+	replacement, _ := openPilotEngine(t, ctx, dsn, false)
 	actions := pilotActions(address, "")
 	require(t, expenseApproval.Register(replacement, actions.run), nil)
 	require(t, nextApproval.Register(replacement, func(run *workflow.Run, id string) ([]string, error) {
@@ -83,11 +83,11 @@ func TestPostgresApprovalPilot(t *testing.T) {
 		}
 		return actions.run(run, id)
 	}), nil)
-	sendPilotReviews(t, ctx, replacementProducer, pilotWaitingID)
+	sendPilotReviews(t, ctx, producer, pilotWaitingID)
 	require(t, replacement.CheckReplay(ctx, pilotWaitingID), nil)
-	_, err = nextApproval.Start(ctx, replacementProducer, pilotNewID, pilotNewID)
+	_, err = nextApproval.Start(ctx, producer, pilotNewID, pilotNewID)
 	require(t, err, nil)
-	sendPilotReviews(t, ctx, replacementProducer, pilotNewID)
+	sendPilotReviews(t, ctx, producer, pilotNewID)
 	startPilotWorker(t, ctx, replacement, 4, func(event workflow.WorkerEvent) {
 		if event.Err != nil && !errors.Is(event.Err, context.Canceled) {
 			t.Errorf("replacement %s %s: %v", event.Operation, event.RunID, event.Err)
@@ -95,7 +95,7 @@ func TestPostgresApprovalPilot(t *testing.T) {
 	})
 
 	recoveryLimit := pilotTarget(t, "WORKFLOW_PILOT_RECOVERY_LIMIT", 3*pilotLease)
-	awaitRunWithin(t, ctx, replacementProducer, pilotCrashID, workflow.Completed, "", recoveryLimit)
+	awaitRunWithin(t, ctx, producer, pilotCrashID, workflow.Completed, "", recoveryLimit)
 	recovery := time.Since(failover)
 	if recovery > recoveryLimit {
 		t.Fatalf("recovery took %s after failover, target %s", recovery, recoveryLimit)
@@ -106,13 +106,13 @@ func TestPostgresApprovalPilot(t *testing.T) {
 		definition workflow.Definition[string, []string]
 		notices    int
 	}{{pilotCrashID, expenseApproval, 2}, {pilotWaitingID, expenseApproval, 1}, {pilotNewID, nextApproval, 1}} {
-		awaitRun(t, ctx, replacementProducer, item.id, workflow.Completed, "")
-		requirePilotResult(t, ctx, replacementProducer, item.definition, item.id)
+		awaitRun(t, ctx, producer, item.id, workflow.Completed, "")
+		requirePilotResult(t, ctx, producer, item.definition, item.id)
 		requirePilotEffect(t, ctx, ledger, item.id, "notify", item.notices)
 		requirePilotEffect(t, ctx, ledger, item.id, "export", 1)
 	}
 	for i := range pilotRunCount {
-		requirePilotResult(t, ctx, replacementProducer, expenseApproval, fmt.Sprintf("expense-load-%03d", i))
+		requirePilotResult(t, ctx, producer, expenseApproval, fmt.Sprintf("expense-load-%03d", i))
 	}
 }
 
