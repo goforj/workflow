@@ -7,8 +7,10 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -425,8 +427,8 @@ func TestSignalBetweenCheckpointAndPark(t *testing.T) {
 	assertStatus(t, engine, "run", Completed)
 }
 
-// TestClaimRaceDefersToNextDelivery covers a signal changing the record before claim.
-func TestClaimRaceDefersToNextDelivery(t *testing.T) {
+// TestClaimRaceRetriesAfterSignal covers a signal changing the record before claim.
+func TestClaimRaceRetriesAfterSignal(t *testing.T) {
 	ctx := t.Context()
 	var e *Engine
 	signaled := false
@@ -444,9 +446,103 @@ func TestClaimRaceDefersToNextDelivery(t *testing.T) {
 	}), nil)
 	check(t, e.Start(ctx, "run", "run", 0), nil)
 	check(t, e.Advance(ctx, "run"), nil)
-	assertStatus(t, e, "run", Pending)
-	check(t, e.Advance(ctx, "run"), nil)
 	assertStatus(t, e, "run", Completed)
+}
+
+// TestClaimRaceAcceptsWinningWorker checks a stale delivery leaves the winning lease alone.
+func TestClaimRaceAcceptsWinningWorker(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	memory := NewMemoryStore()
+	winner, _ := testEngine(t, memory)
+	entered, release := make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	check(t, Register(winner, "run", func(*Run, int) error {
+		close(entered)
+		<-release
+		return nil
+	}), nil)
+	done := make(chan error, 1)
+	stale, _ := testEngine(t, interceptedStore{Store: memory, beforeUpdate: func(Record) (bool, error) {
+		go func() { done <- winner.Advance(ctx, "run") }()
+		select {
+		case <-entered:
+		case err := <-done:
+			t.Fatalf("winning worker returned before it entered the run: %v", err)
+		case <-ctx.Done():
+			t.Fatal("winning worker did not enter the run")
+		}
+		return true, nil
+	}})
+	check(t, Register(stale, "run", func(*Run, int) error {
+		t.Error("the stale delivery entered a claimed run")
+		return nil
+	}), nil)
+	check(t, winner.Start(ctx, "run", "run", 0), nil)
+	check(t, stale.Advance(ctx, "run"), nil)
+	assertStatus(t, winner, "run", Running)
+	unblock()
+	check(t, <-done, nil)
+	assertStatus(t, winner, "run", Completed)
+}
+
+// TestClaimRetryRespectsAdmissionBudget keeps perpetual revision conflicts from blocking a worker.
+func TestClaimRetryRespectsAdmissionBudget(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		for _, limit := range []time.Duration{time.Second, 2 * time.Minute} {
+			store := interceptedStore{Store: NewMemoryStore(), beforeUpdate: func(Record) (bool, error) {
+				time.Sleep(time.Second)
+				return false, nil
+			}}
+			e, _ := testEngine(t, store)
+			check(t, Register(e, "run", func(*Run, int) error {
+				t.Error("an unconfirmed claim entered the run")
+				return nil
+			}), nil)
+			check(t, e.Start(ctx, "run", "run", 0), nil)
+			claim, cancel := context.WithTimeout(ctx, limit)
+			started := time.Now()
+			err := e.Advance(claim, "run")
+			cancel()
+			check(t, err, context.DeadlineExceeded)
+			budget := min(limit, e.lease)
+			if elapsed := time.Since(started); elapsed < budget || elapsed > budget+time.Second {
+				t.Fatalf("admission took %s, expected %s plus at most one store call", elapsed, budget)
+			}
+			assertStatus(t, e, "run", Pending)
+		}
+	})
+}
+
+// TestClaimDoesNotRetryUnknownCommit preserves error reconciliation when the store loses an acknowledgement.
+func TestClaimDoesNotRetryUnknownCommit(t *testing.T) {
+	ctx := t.Context()
+	store := NewMemoryStore()
+	lost := errors.New("lost claim acknowledgement")
+	attempts := 0
+	e, _ := testEngine(t, interceptedStore{Store: store, beforeUpdate: func(record Record) (bool, error) {
+		attempts++
+		committed, err := store.Update(ctx, record)
+		check(t, err, nil)
+		if !committed {
+			t.Fatal("could not stage a committed claim")
+		}
+		return false, lost
+	}})
+	check(t, Register(e, "run", func(*Run, int) error {
+		t.Error("a claim with a lost acknowledgement entered the run")
+		return nil
+	}), nil)
+	check(t, e.Start(ctx, "run", "run", 0), nil)
+	err := e.Advance(ctx, "run")
+	check(t, err, ErrCommitUnknown)
+	check(t, err, lost)
+	assertStatus(t, e, "run", Running)
+	if attempts != 1 {
+		t.Fatalf("claim attempted %d times, want 1", attempts)
+	}
 }
 
 // TestCancelledAdvanceLeavesAClaimForRecovery verifies shutdown preserves work.

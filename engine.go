@@ -412,42 +412,67 @@ func (e *Engine) retry(ctx context.Context, id, commandID string, revision int64
 // Advance claims one due run and executes it until it waits or finishes. Duplicate
 // deliveries and early deliveries are safe. Business failures appear in Inspect.
 func (e *Engine) Advance(ctx context.Context, id string) error {
-	record, state, err := e.load(ctx, id)
-	if err != nil {
-		return err
+	claim := ctx
+	var cancelClaim context.CancelFunc
+	// An existing worker deadline owns its cancellation cause.
+	if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > e.lease {
+		claim, cancelClaim = context.WithTimeout(ctx, e.lease)
+		defer cancelClaim()
 	}
-	now := e.now().UTC()
-	if record.DueAt.IsZero() || record.DueAt.After(now) {
-		return nil
-	}
-	handle := e.definition(state.Definition).handle
-	if handle == nil {
-		return ErrDefinition
-	}
-	if state.Guarded && state.Status == Running {
-		state.ClaimLosses++
-		if state.ClaimLosses >= maxClaimLosses {
-			state.Status, state.Failure, state.Claim = Failed, "worker lease repeatedly expired", 0
-			record.DueAt = time.Time{}
-			committed, err := e.persist(ctx, record, state, &now)
-			if committed {
-				e.emit(ctx, record, state, Running)
-			}
+	for {
+		if err := claim.Err(); err != nil {
 			return err
 		}
+		record, state, err := e.load(claim, id)
+		if err != nil {
+			return err
+		}
+		now := e.now().UTC()
+		if record.DueAt.IsZero() || record.DueAt.After(now) {
+			return nil
+		}
+		handle := e.definition(state.Definition).handle
+		if handle == nil {
+			return ErrDefinition
+		}
+		previous := state.Status
+		var finishedAt *time.Time
+		if state.Guarded && previous == Running {
+			state.ClaimLosses++
+			if state.ClaimLosses >= maxClaimLosses {
+				state.Status, state.Failure, state.Claim = Failed, "worker lease repeatedly expired", 0
+				record.DueAt = time.Time{}
+				finishedAt = &now
+			}
+		}
+		if finishedAt == nil {
+			record.DueAt = now.Add(e.lease)
+			state.Status = Running
+			state.Claim = record.Revision + 1
+			state.Wait = suspension{}
+			state.DispatchUntil = nil
+		}
+		committed, err := e.persist(claim, record, state, finishedAt)
+		if err != nil {
+			return err
+		}
+		// A concurrent message can change the revision while the run stays due.
+		if !committed {
+			continue
+		}
+		if cancelClaim != nil {
+			cancelClaim()
+		}
+		e.emit(ctx, record, state, previous)
+		if finishedAt != nil {
+			return nil
+		}
+		return e.advanceClaim(ctx, record, state, handle)
 	}
-	record.DueAt = now.Add(e.lease)
-	previous := state.Status
-	state.Status = Running
-	state.Claim = record.Revision + 1
-	state.Wait = suspension{}
-	state.DispatchUntil = nil
-	ok, err := e.persist(ctx, record, state, nil)
-	if err != nil || !ok {
-		return err
-	}
-	e.emit(ctx, record, state, previous)
+}
 
+// advanceClaim executes and settles a run only after its lease is confirmed.
+func (e *Engine) advanceClaim(ctx context.Context, record Record, state runState, handle func(*Run, json.RawMessage) (json.RawMessage, error)) error {
 	remaining := record.DueAt.Sub(e.now())
 	if remaining <= 0 {
 		return ErrLeaseLost

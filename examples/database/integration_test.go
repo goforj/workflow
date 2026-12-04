@@ -162,6 +162,78 @@ func TestDatabaseQueueRecovery(t *testing.T) {
 	}
 }
 
+type claimRaceStore struct {
+	workflow.Store
+	beforeClaim func() error
+}
+
+// Update lets a producer commit a message after the worker loads the due revision.
+func (s *claimRaceStore) Update(ctx context.Context, record workflow.Record) (bool, error) {
+	if s.beforeClaim != nil {
+		send := s.beforeClaim
+		s.beforeClaim = nil
+		if err := send(); err != nil {
+			return false, err
+		}
+	}
+	return s.Store.Update(ctx, record)
+}
+
+// TestDatabaseQueueClaimRace verifies a competing message needs no second dispatch.
+func TestDatabaseQueueClaimRace(t *testing.T) {
+	for _, driver := range databases {
+		t.Run(driver, func(t *testing.T) {
+			ctx := t.Context()
+			db := testDatabase(t, driver)
+			config := workflow.Config{}
+			const id = "EXP-42"
+			const approve = workflow.Definition[string, string]("approve.v1")
+			const review = workflow.Inbox[string]("reviews.v1")
+
+			producerStore, closeProducer, err := db.open(ctx, true)
+			require(t, err, nil)
+			t.Cleanup(func() { require(t, closeProducer(), nil) })
+			producer, err := workflow.New(producerStore, config)
+			require(t, err, nil)
+			require(t, producer.RegisterMessages(string(approve), review.Schema()), nil)
+			_, err = approve.Start(ctx, producer, id, id)
+			require(t, err, nil)
+
+			workerStore, closeWorker, err := db.open(ctx, false)
+			require(t, err, nil)
+			t.Cleanup(func() { require(t, closeWorker(), nil) })
+			store := &claimRaceStore{Store: workerStore}
+			worker, err := workflow.New(store, config)
+			require(t, err, nil)
+			calls := 0
+			require(t, approve.Register(worker, func(run *workflow.Run, _ string) (string, error) {
+				calls++
+				return review.Next(run, "review")
+			}), nil)
+
+			transport, _ := queueWorker(t, worker)
+			scheduler, err := queueadapter.New(producer, transport, "expense:advance")
+			require(t, err, nil)
+			var delivery queue.Job
+			scheduler, err = scheduler.WithPublisher(func(ctx context.Context, job queue.Job) error {
+				delivery = job
+				store.beforeClaim = func() error { return review.Send(ctx, producer, id, "review-1", "approved") }
+				_, err := transport.WithContext(ctx).Dispatch(job)
+				return err
+			})
+			require(t, err, nil)
+			require(t, scheduler.DispatchDue(ctx, 1), nil)
+			result, err := approve.Result(ctx, producer, id)
+			require(t, err, nil)
+			_, err = transport.WithContext(ctx).Dispatch(delivery)
+			require(t, err, nil)
+			if result != "approved" || calls != 1 {
+				t.Fatalf("result = %q, handler calls = %d", result, calls)
+			}
+		})
+	}
+}
+
 // TestDatabaseCommandProcess enters execute in a replacement process from the tests above.
 func TestDatabaseCommandProcess(t *testing.T) {
 	if os.Getenv("WORKFLOW_DATABASE_WORKER_TEST") != "1" {
