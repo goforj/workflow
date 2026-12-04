@@ -19,14 +19,14 @@ Runnable programs are in the [examples directory](examples).
 ## Drivers
 
 <table>
-<thead><tr><th align="left" width="135">Driver</th><th align="left">Role</th><th align="left">Verified with</th></tr></thead>
+<thead><tr><th align="left" width="116">Driver</th><th align="left">Role</th><th align="left">Verified with</th></tr></thead>
 <tbody>
-<tr><td><img src="docs/assets/driver-icons/memory.svg" width="22" height="22" alt="" align="absmiddle">&nbsp;<a href="store.go"><strong>Memory</strong></a></td><td>In-process test store</td><td>Contract tests</td></tr>
-<tr><td><img src="docs/assets/driver-icons/sqlite.svg" width="22" height="22" alt="" align="absmiddle">&nbsp;<a href="driver/sqlite"><strong>SQLite</strong></a></td><td>Local durable store</td><td>3.54.1</td></tr>
-<tr><td><img src="docs/assets/driver-icons/postgresql.svg" width="22" height="22" alt="" align="absmiddle">&nbsp;<a href="driver/postgres"><strong>PostgreSQL</strong></a></td><td>Shared durable store</td><td>16.16</td></tr>
-<tr><td><img src="docs/assets/driver-icons/mysql.svg" width="22" height="22" alt="" align="absmiddle">&nbsp;<a href="driver/mysql"><strong>MySQL</strong></a></td><td>Shared durable store</td><td>8.4.13</td></tr>
-<tr><td><img src="docs/assets/driver-icons/temporal.svg" width="22" height="22" alt="" align="absmiddle">&nbsp;<a href="driver/temporal"><strong>Temporal</strong></a></td><td>Native workflow runtime</td><td>Server 1.31.2</td></tr>
-<tr><td><img src="docs/assets/driver-icons/queue.svg" width="22" height="22" alt="" align="absmiddle">&nbsp;<a href="adapter/queue"><strong>GoForj Queue</strong></a></td><td>Queue delivery adapter</td><td>Redis 7.4.12</td></tr>
+<tr><td><a href="store.go"><img src="docs/assets/badges/driver-memory.svg" alt="Memory" height="22" align="absmiddle"></a></td><td>In-process test store</td><td>Contract tests</td></tr>
+<tr><td><a href="driver/sqlite"><img src="docs/assets/badges/driver-sqlite.svg" alt="SQLite" height="22" align="absmiddle"></a></td><td>Local durable store</td><td>3.54.1</td></tr>
+<tr><td><a href="driver/postgres"><img src="docs/assets/badges/driver-postgresql.svg" alt="PostgreSQL" height="22" align="absmiddle"></a></td><td>Shared durable store</td><td>16.16</td></tr>
+<tr><td><a href="driver/mysql"><img src="docs/assets/badges/driver-mysql.svg" alt="MySQL" height="22" align="absmiddle"></a></td><td>Shared durable store</td><td>8.4.13</td></tr>
+<tr><td><a href="driver/temporal"><img src="docs/assets/badges/driver-temporal.svg" alt="Temporal" height="22" align="absmiddle"></a></td><td>Native workflow runtime</td><td>Server 1.31.2</td></tr>
+<tr><td><a href="adapter/queue"><img src="docs/assets/badges/driver-queue.svg" alt="GoForj Queue" height="22" align="absmiddle"></a></td><td>Queue delivery adapter</td><td>Redis 7.4.12</td></tr>
 </tbody>
 </table>
 
