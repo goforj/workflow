@@ -388,7 +388,11 @@ func (e *Engine) Advance(ctx context.Context, id string) error {
 	}
 	work, cancel := context.WithTimeoutCause(ctx, remaining, ErrLeaseLost)
 	defer cancel()
-	run := &Run{engine: e, ctx: work, id: record.ID, claim: state.Claim, used: make(map[string]struct{})}
+	run := &Run{
+		engine: e, ctx: work, id: record.ID, claim: state.Claim, deadline: record.DueAt,
+		initial: runState{History: state.History, Inboxes: state.Inboxes},
+		used:    make(map[string]struct{}),
+	}
 	result, failure := invoke(handle, run, state.Input)
 	if context.Cause(work) == ErrLeaseLost {
 		return ErrLeaseLost

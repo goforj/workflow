@@ -13,6 +13,8 @@ type Run struct {
 	ctx      context.Context
 	id       string
 	claim    int64
+	deadline time.Time
+	initial  runState
 	used     map[string]struct{}
 	park     suspension
 	storeErr error
@@ -184,10 +186,7 @@ func (r *Run) operation(name, kind string) (runState, error) {
 		return runState{}, ErrInvalid
 	}
 	r.used[name] = struct{}{}
-	record, state, err := r.engine.load(r.ctx, r.id)
-	if err == nil {
-		err = r.checkClaim(record, state)
-	}
+	state, err := r.operationState(name)
 	if err != nil {
 		r.storeErr = err
 		return runState{}, err
@@ -200,6 +199,26 @@ func (r *Run) operation(name, kind string) (runState, error) {
 		return runState{}, ErrLimit
 	}
 	return state, nil
+}
+
+// operationState replays settled checkpoints from the state read for the claim.
+// New effects and writes still verify the latest claim in the store.
+func (r *Run) operationState(name string) (runState, error) {
+	entry := r.initial.History[name]
+	if entry.Resolved || (entry.Retry == nil && (entry.Kind == "action" || entry.Kind == "result")) {
+		if err := r.ctx.Err(); err != nil {
+			return runState{}, err
+		}
+		if !r.deadline.After(r.engine.now()) {
+			return runState{}, ErrLeaseLost
+		}
+		return r.initial, nil
+	}
+	record, state, err := r.engine.load(r.ctx, r.id)
+	if err != nil {
+		return runState{}, err
+	}
+	return state, r.checkClaim(record, state)
 }
 
 // checkpoint records an operation immediately so a later crash can reuse it.
