@@ -20,6 +20,8 @@ type Record struct {
 // Store persists workflow runs and supports concurrent producers and workers.
 // Implementations must atomically commit each write, retain their own copy of
 // State, and return a caller-owned copy when loading a record.
+// A false write result with no error confirms no change. An error can follow
+// a committed write if the backend lost the acknowledgement.
 type Store interface {
 	// Create inserts revision 1 and reports whether it won a race for the ID.
 	Create(ctx context.Context, record Record) (bool, error)

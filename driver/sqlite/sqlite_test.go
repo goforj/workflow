@@ -325,4 +325,21 @@ func TestSQLiteRetryAcrossReopen(t *testing.T) {
 	if state.Status != workflow.Failed || state.Failure != "step attempts exhausted" || calls != 2 {
 		t.Fatalf("different retry budget after reopening: %+v, %d calls", state, calls)
 	}
+
+	require(t, engine.RetryWithID(t.Context(), "invoice-42", "retry-1"), nil)
+	replacement, err := Open(t.Context(), path)
+	require(t, err, nil)
+	defer replacement.Close()
+	worker, err := workflow.New(replacement, workflow.Config{Clock: func() time.Time { return now }})
+	require(t, err, nil)
+	require(t, workflow.Register(worker, "invoice.v1", handle), nil)
+	require(t, worker.Advance(t.Context(), "invoice-42"), nil)
+	now = now.Add(time.Hour)
+	require(t, worker.Advance(t.Context(), "invoice-42"), nil)
+	require(t, worker.RetryWithID(t.Context(), "invoice-42", "retry-1"), nil)
+	state, err = worker.Inspect(t.Context(), "invoice-42")
+	require(t, err, nil)
+	if state.Status != workflow.Failed || calls != 4 {
+		t.Fatalf("retry replay reopened a newer failure: %+v, %d calls", state, calls)
+	}
 }

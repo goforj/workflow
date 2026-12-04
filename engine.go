@@ -17,6 +17,7 @@ const (
 	retryStateVersion    = 2
 	extendedStateVersion = 3
 	inboxStateVersion    = 4
+	retryIDStateVersion  = 5
 	maxNameBytes         = 128
 	maxValueSize         = 16 << 10
 	maxEntries           = 128
@@ -41,6 +42,9 @@ var (
 	ErrState = errors.New("workflow: invalid or unsupported persisted state")
 	// ErrStateVersion indicates that the run was written by a newer engine.
 	ErrStateVersion = fmt.Errorf("%w: newer state version", ErrState)
+	// ErrCommitUnknown indicates the store returned an error from a write that
+	// may have committed. The error also wraps the underlying store error.
+	ErrCommitUnknown = errors.New("workflow: storage commit outcome unknown")
 
 	errSuspended      = errors.New("workflow: run suspended")
 	errResultEncoding = errors.New("workflow: result encoding failed")
@@ -112,6 +116,7 @@ type runState struct {
 	Signals       map[string]signal       `json:"signals,omitempty"`
 	Inboxes       map[string]inboxState   `json:"inboxes,omitempty"`
 	DispatchUntil *time.Time              `json:"dispatch_until,omitempty"`
+	RetryIDs      map[string]struct{}     `json:"retry_ids,omitempty"`
 }
 
 type signal struct {
@@ -300,13 +305,43 @@ func (e *Engine) Cancel(ctx context.Context, id string) error {
 }
 
 // Retry makes a failed run eligible for another attempt with the same checkpoints.
+// Use RetryWithID when the caller needs to reconcile an uncertain commit.
 func (e *Engine) Retry(ctx context.Context, id string) error {
+	return e.retry(ctx, id, "")
+}
+
+// RetryWithID retries a failed run and records the application-owned command ID
+// in the same write. Repeating an accepted ID is safe until the run is purged,
+// even if a worker has already advanced the run again. Each run keeps up to 128
+// IDs. Only use this operation once all workers and producers support it.
+func (e *Engine) RetryWithID(ctx context.Context, id, commandID string) error {
+	if !validName(commandID) {
+		return ErrInvalid
+	}
+	return e.retry(ctx, id, commandID)
+}
+
+// retry applies the same recovery transition with or without a command receipt.
+func (e *Engine) retry(ctx context.Context, id, commandID string) error {
 	return e.change(ctx, id, func(record *Record, state *runState) (bool, error) {
 		if state.Purged {
 			return false, ErrPurged
 		}
+		if _, accepted := state.RetryIDs[commandID]; accepted {
+			return false, nil
+		}
 		if state.Status != Failed {
 			return false, ErrClosed
+		}
+		if commandID != "" {
+			if len(state.RetryIDs) >= maxEntries {
+				return false, ErrLimit
+			}
+			if state.RetryIDs == nil {
+				state.RetryIDs = make(map[string]struct{})
+			}
+			state.RetryIDs[commandID] = struct{}{}
+			state.Version = max(state.Version, retryIDStateVersion)
 		}
 		state.Status = Pending
 		state.Failure = ""
@@ -438,12 +473,12 @@ func decodeState(record Record) (runState, error) {
 		var header struct {
 			Version int `json:"version"`
 		}
-		if json.Unmarshal(record.State, &header) == nil && header.Version > inboxStateVersion {
+		if json.Unmarshal(record.State, &header) == nil && header.Version > retryIDStateVersion {
 			return runState{}, ErrStateVersion
 		}
 		return runState{}, ErrState
 	}
-	if state.Version > inboxStateVersion {
+	if state.Version > retryIDStateVersion {
 		return runState{}, ErrStateVersion
 	}
 	if state.Version < stateVersion {
@@ -454,19 +489,29 @@ func decodeState(record Record) (runState, error) {
 
 // persist creates revision one or commits against the revision the caller read.
 func (e *Engine) persist(ctx context.Context, record Record, state runState, finishedAt *time.Time) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
 	var err error
 	record.State, err = json.Marshal(state)
 	if err != nil {
 		return false, err
 	}
 	record.Revision++
-	if record.Revision == 1 {
-		return e.store.Create(ctx, record)
+	var committed bool
+	retention, hasRetention := e.store.(RetentionStore)
+	switch {
+	case record.Revision == 1:
+		committed, err = e.store.Create(ctx, record)
+	case hasRetention && finishedAt != nil:
+		committed, err = retention.UpdateFinished(ctx, record, *finishedAt)
+	default:
+		committed, err = e.store.Update(ctx, record)
 	}
-	if store, ok := e.store.(RetentionStore); ok && finishedAt != nil {
-		return store.UpdateFinished(ctx, record, *finishedAt)
+	if err != nil {
+		return false, fmt.Errorf("%w: %w", ErrCommitUnknown, err)
 	}
-	return e.store.Update(ctx, record)
+	return committed, nil
 }
 
 // change retries a mutation when a concurrent worker or sender changes the run.

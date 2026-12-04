@@ -391,7 +391,7 @@ if len(page.Runs) != 1 {
 
 #### Engine.InspectRun · Engine.Retry
 
-Read the run status and saved checkpoints from the same revision. After repairing the dependency, retry the failed run under its existing ID. The worker reuses completed checkpoints and gives failed steps a fresh attempt budget.
+Read the run status and saved checkpoints from the same revision. After repairing the dependency, retry the failed run under its existing ID. The worker reuses completed checkpoints and gives failed steps a fresh attempt budget. Use `RetryWithID` when a caller needs to confirm a retry after losing the storage acknowledgement. [Write recovery](docs/runtime.md#recover-a-write-after-a-lost-acknowledgement)
 
 ```go
 failed, err := engine.InspectRun(ctx, page.Runs[0].ID)

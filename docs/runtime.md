@@ -36,6 +36,16 @@ Use `Engine.Cancel` to clear a pending wake-up and revoke the worker's claim. Re
 
 Register `Engine.SetObserver` on each producer and worker whose lifecycle changes you want to observe. The callback receives a snapshot, previous status, timestamp, and revision after an acknowledged commit. A purge sets `Event.Purged`. Concurrent operations can invoke the observer concurrently, and their events can arrive in a different order from their revisions. Keep callbacks short and safe to call concurrently. Use store inspection to recover durable state after a process exits between committing a change and invoking the observer.
 
+## Recover a write after a lost acknowledgement
+
+When the store returns an error from an attempted write, `errors.Is(err, workflow.ErrCommitUnknown)` identifies an unconfirmed commit. The error also wraps the store error. An input or state rejection detected before the write, such as an identity conflict or a retry on a running workflow, has its own error. If the process exited before reporting an outcome, use the same recovery procedure.
+
+Repeat `Start` with the same run ID, definition, and encoded input. Repeat a signal with the same name and value. Repeat an inbox send with the same message ID and value. A replay that succeeds confirms the operation is stored. After purge, the run ID stays reserved and its earlier inputs and messages are unavailable for reconciliation.
+
+Generate and retain an application-owned command ID before calling `Engine.RetryWithID`. After an unconfirmed write, call it again with the same run ID and command ID. Workflow stores the receipt with the retry. An accepted command returns success on replay even if a worker already advanced the run and it failed again. A command with no receipt applies to the current failure. Use a fresh command ID when an operator chooses to retry a new failure. A run retains up to 128 retry receipts until purge. `RetryWithID` writes version 5 state. Upgrade workers and producers sharing the store before using it.
+
+After an unconfirmed `Engine.Retry` without a command ID, inspect the latest run and its checkpoints. A run may have failed again since the attempted retry. Issue another retry only when you intend to reopen the current failure.
+
 ## Storage
 
 The SQLite store uses WAL mode and a local database file. Back up the database with a SQLite-aware backup procedure. Keep the database on a filesystem SQLite supports. Open the same file when restarting a worker. Use the memory store for isolated tests and process-local runs.
