@@ -122,7 +122,7 @@ Wait up to an hour for a named signal. The workflow returns `"expired"` if the d
 
 #### Definition
 
-Pair a versioned name with the input and result types. Register the handler on the worker, then use the same definition to submit an expense by run ID. [Deploy compatible definitions](docs/runtime.md#deploy-workflow-changes)
+Pair a versioned name with the input and result types. Register the handler on the worker, then use the same definition to submit an expense by run ID. Starts by name against that typed registration also enable ordered replay. [Deploy compatible definitions](docs/runtime.md#deploy-workflow-changes)
 
 ```go
 {{ snippet "typed-start" "Definition" "Register" "Start" }}
@@ -425,7 +425,7 @@ Find a failed execution by definition and task queue. Inspect the exact executio
 
 #### ResetFailedExecution
 
-After repairing the ledger, use the workflow task that scheduled the failed export as the reset boundary. Temporal creates a new run under the same workflow ID. [Choose a reset boundary](docs/temporal.md#recover-a-failed-execution)
+Configure a reset coordinator before calling this operator API. After repairing the ledger, use the workflow task that scheduled the failed export as the reset boundary. Temporal creates a new run under the same workflow ID. [Coordinate a reset and choose its boundary](docs/temporal.md#recover-a-failed-execution)
 
 ```go
 {{ snippet "temporal-reset" "ResetFailedExecution" }}

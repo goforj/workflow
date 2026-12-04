@@ -113,7 +113,7 @@ func (e *Engine) dueState(record Record, registeredOnly bool) (runState, error) 
 	if !validName(record.ID) || !validName(state.Definition) || !validStatus(state.Status) || terminal(state.Status) {
 		return runState{}, ErrState
 	}
-	if registeredOnly && e.definition(state.Definition) == nil {
+	if registeredOnly && e.definition(state.Definition).handle == nil {
 		return runState{}, ErrDefinition
 	}
 	return state, nil

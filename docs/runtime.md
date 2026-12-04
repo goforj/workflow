@@ -6,6 +6,8 @@ Workflow invokes a registered function from the top on every advance. Put extern
 
 Start new workflows with a typed `Definition[Input, Result]`. Register the handler on workers and use the same definition value to start the run from a producer or read its saved result. The run saves its operation order and reserves a step name before calling an external service. An incompatible worker fails the replay before it can use a different name or operation kind for that checkpoint. The original input and compatible JSON schemas still govern replay. [Deploy workflow changes](#deploy-workflow-changes)
 
+`Engine.Start` also enables ordered replay when the local handler was registered through `Definition.Register`. Registrations through `Register` or `RegisterResult` keep the unordered start behavior. A guarded start that finds an existing unordered run returns `ErrConflict`. Check `InspectRevision.Guarded` and keep the original handler available to finish that run.
+
 If a worker exits after an external side effect but before saving the checkpoint, the next worker can call the step again. Call `CurrentStep(ctx)` inside `Run.Do` or `Step` and pass its `Key` to the external service. The key stays stable across automatic attempts, lease recovery, and `Engine.Retry`. Namespace the key if multiple workflow stores send writes to the same service. `Attempt` starts at one and can repeat when the previous worker exits before saving its failure.
 
 ## Scheduling and recovery
@@ -75,6 +77,19 @@ Run `go -C examples run ./database diagnose EXP-42` with the database environmen
 
 For a failed step, repair the dependency and pass the reviewed revision and a new command ID to `go -C examples run ./database retry EXP-42 REVISION COMMAND_ID`. The command will reject a newer failure. Check the status after the next advance and read the result after completion. For a replay mismatch, restore the compatible worker first. For repeated lease expiry, check dependency timeouts, worker exits, and clock synchronization before retrying.
 
+The database example has commands for one page of listing, cancellation, retention, and replay checks. Use the same database environment as the worker. Review the run ID before canceling it, and choose the cutoff and batch size that match your retention policy.
+
+```sh
+go -C examples run ./database list -status failed -limit 50
+go -C examples run ./database cancel EXP-42
+go -C examples run ./database prune 2026-12-01T00:00:00Z 100
+go -C examples run ./database check-replay EXP-43
+```
+
+Pass `next_after_id` back as `-after` with the same filters until it is absent. Continue even if the page only contains skipped records. Run `check-replay` with the candidate worker's registrations for representative waiting runs before deployment.
+
+The example counts worker polls, due candidates, failed runs, missing definitions, lease losses, and admission lag. It logs run IDs and revisions with errors and prints its counters when the worker drains. The Queue example counts failed dispatch scans. Export the counters through your application's private metrics listener or collect them with your existing logger. Track typed replay failures and aged due runs by definition when setting alerts. [Worker telemetry](../examples/database/worker.go) · [Queue scheduler](../examples/queue/main.go)
+
 ## Deploy workflow changes
 
 1. Deploy a library version that reads version 6 records to all producers, workers, and operator processes sharing the store. Typed starts, timed inbox reads, capped retry backoff once saved, and revision-aware retry receipts can create version 6 records. Older engines skip these records during due scans and direct reads return `ErrStateVersion`. Deploy a compatible binary for rollback once these records exist. The database schema remains the same.
@@ -104,7 +119,7 @@ Keep MySQL autocommit enabled so each revision write commits as a single stateme
 
 Take a consistent database backup that includes the Workflow tables. For bare-database recovery, stop Workflow producers and workers before restoring a backup, then restart them against the restored database. If Queue delivers work, keep the periodic due scan running so it can find backlog and missed jobs after recovery. Use Temporal's own persistence and recovery procedures for native Temporal workflows.
 
-`Engine.Start` and message writes use the workflow store's pool. If an application write and a workflow start or message must be coordinated, write an outbox entry in the same transaction as the application data. Have the relay submit the workflow operation with a stable ID and mark the entry delivered after the operation succeeds. If the relay exits between those actions, the same ID lets it reconcile by repeating the operation. The intake example tests authentication, rollback, and a replayed submission with separate application and workflow databases. [Intake handler and relay](../examples/intake/intake.go) · [Write recovery](#recover-a-write-after-a-lost-acknowledgement)
+`Engine.Start` and message writes use the workflow store's pool. Write the workflow intent to an application outbox in the same transaction as the business data. The SQLite intake example reserves one due entry per relay call and submits it with a stable run ID. Schedule the relay and record submission errors. Unconfirmed or transient submissions get a new due time. A permanent rejection stays visible for an operator while later entries advance. A new reservation can retry a submission if the process exits before acknowledging it. [Intake handler and relay](../examples/intake/intake.go) · [Write recovery](#recover-a-write-after-a-lost-acknowledgement)
 
 Workflow encodes inputs, results, and signal values as JSON. Each value can contain up to 16 KiB of encoded data. Each run can retain 128 named operations and 128 signals. Keep sensitive business data in the application database and pass its identifiers into the workflow. The application authorizes each request, keeps secrets outside workflow state, and owns access control for result, signal, and retry endpoints.
 

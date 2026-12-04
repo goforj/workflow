@@ -3,6 +3,7 @@ package temporal
 import (
 	"context"
 	"testing"
+	"testing/synctest"
 
 	"github.com/goforj/workflow"
 	"go.temporal.io/api/common/v1"
@@ -48,6 +49,83 @@ func resetFixture() (ExecutionRef, ResetOptions) {
 	}
 }
 
+// bindResetClient uses a synchronous coordinator for tests that own the entire fixture.
+func bindResetClient(t *testing.T, sdk client.Client) *Client {
+	t.Helper()
+	c, err := bindClient(t, sdk).WithResetCoordinator(func(ctx context.Context, _, _ string, reset func(context.Context) (ExecutionRef, error)) (ExecutionRef, error) {
+		return reset(ctx)
+	})
+	requireError(t, err, nil)
+	return c
+}
+
+// TestResetRequiresCoordination checks that an uncoordinated client cannot reach the service.
+func TestResetRequiresCoordination(t *testing.T) {
+	ref, options := resetFixture()
+	c := bindClient(t, resetSDK{})
+	_, err := c.WithResetCoordinator(nil)
+	requireError(t, err, workflow.ErrInvalid)
+	_, err = c.ResetFailedExecution(t.Context(), ref, options)
+	requireError(t, err, workflow.ErrUnsupported)
+	misconfigured, err := c.WithResetCoordinator(func(context.Context, string, string, func(context.Context) (ExecutionRef, error)) (ExecutionRef, error) {
+		return ExecutionRef{}, nil
+	})
+	requireError(t, err, nil)
+	_, err = misconfigured.ResetFailedExecution(t.Context(), ref, options)
+	requireError(t, err, ErrResetAcceptanceUnknown)
+	for _, failWhileAcquiring := range []bool{false, true} {
+		coordinated, err := c.WithResetCoordinator(func(ctx context.Context, _, _ string, reset func(context.Context) (ExecutionRef, error)) (ExecutionRef, error) {
+			if failWhileAcquiring {
+				return ExecutionRef{}, workflow.ErrConflict
+			}
+			owned, cancel := context.WithCancel(ctx)
+			cancel()
+			return reset(owned)
+		})
+		requireError(t, err, nil)
+		_, err = coordinated.ResetFailedExecution(t.Context(), ref, options)
+		if failWhileAcquiring {
+			requireError(t, err, workflow.ErrConflict)
+		} else {
+			requireError(t, err, context.Canceled)
+		}
+	}
+}
+
+// TestResetReadsCurrentRunAfterAcquiringOwnership covers a replacement while reset waits.
+func TestResetReadsCurrentRunAfterAcquiringOwnership(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ref, options := resetFixture()
+		current := ref
+		ready := make(chan struct{})
+		var reads int
+		c := bindClient(t, resetSDK{service: describeService{describe: func(context.Context, *workflowservice.DescribeWorkflowExecutionRequest) (*workflowservice.DescribeWorkflowExecutionResponse, error) {
+			reads++
+			return failedRun(current), nil
+		}}})
+		coordinated, err := c.WithResetCoordinator(func(ctx context.Context, namespace, id string, reset func(context.Context) (ExecutionRef, error)) (ExecutionRef, error) {
+			if namespace != options.Namespace || id != ref.WorkflowID {
+				t.Errorf("coordinator key = %s/%s", namespace, id)
+			}
+			<-ready
+			return reset(ctx)
+		})
+		requireError(t, err, nil)
+		done := make(chan error, 1)
+		go func() {
+			_, err := coordinated.ResetFailedExecution(t.Context(), ref, options)
+			done <- err
+		}()
+		synctest.Wait()
+		if reads != 0 {
+			t.Errorf("read %d times before acquiring ownership", reads)
+		}
+		current.RunID = "successor"
+		close(ready)
+		requireError(t, <-done, workflow.ErrConflict)
+	})
+}
+
 // TestResetFailedExecutionTargetsSelectedBoundary verifies a new native run
 // uses the selected boundary, namespace, deduplication ID, and audit reason.
 func TestResetFailedExecutionTargetsSelectedBoundary(t *testing.T) {
@@ -63,7 +141,7 @@ func TestResetFailedExecutionTargetsSelectedBoundary(t *testing.T) {
 		}
 		return failedRun(ref), nil
 	}}
-	c := bindClient(t, resetSDK{service: service, reset: func(gotCtx context.Context, request *workflowservice.ResetWorkflowExecutionRequest) (*workflowservice.ResetWorkflowExecutionResponse, error) {
+	c := bindResetClient(t, resetSDK{service: service, reset: func(gotCtx context.Context, request *workflowservice.ResetWorkflowExecutionRequest) (*workflowservice.ResetWorkflowExecutionResponse, error) {
 		want := &workflowservice.ResetWorkflowExecutionRequest{
 			Namespace:                 options.Namespace,
 			WorkflowExecution:         &common.WorkflowExecution{WorkflowId: ref.WorkflowID, RunId: ref.RunID},
@@ -101,13 +179,13 @@ func TestResetRejectsMissingIntent(t *testing.T) {
 	} {
 		ref, options := resetFixture()
 		edit(&ref, &options)
-		c := bindClient(t, resetSDK{})
+		c := bindResetClient(t, resetSDK{})
 		_, err := c.ResetFailedExecution(t.Context(), ref, options)
 		requireError(t, err, workflow.ErrInvalid)
 	}
 
 	ref, options := resetFixture()
-	c := bindClient(t, resetSDK{})
+	c := bindResetClient(t, resetSDK{})
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	_, err := c.ResetFailedExecution(ctx, ref, options)
@@ -149,7 +227,7 @@ func TestResetPreflightRejectsSupersededRuns(t *testing.T) {
 		}, workflow.ErrInvalid},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			c := bindClient(t, resetSDK{service: describeService{describe: func(context.Context, *workflowservice.DescribeWorkflowExecutionRequest) (*workflowservice.DescribeWorkflowExecutionResponse, error) {
+			c := bindResetClient(t, resetSDK{service: describeService{describe: func(context.Context, *workflowservice.DescribeWorkflowExecutionRequest) (*workflowservice.DescribeWorkflowExecutionResponse, error) {
 				return tc.edit(failedRun(ref)), nil
 			}}})
 			_, err := c.ResetFailedExecution(t.Context(), ref, options)
@@ -157,7 +235,7 @@ func TestResetPreflightRejectsSupersededRuns(t *testing.T) {
 		})
 	}
 
-	c := bindClient(t, resetSDK{service: describeService{describe: func(context.Context, *workflowservice.DescribeWorkflowExecutionRequest) (*workflowservice.DescribeWorkflowExecutionResponse, error) {
+	c := bindResetClient(t, resetSDK{service: describeService{describe: func(context.Context, *workflowservice.DescribeWorkflowExecutionRequest) (*workflowservice.DescribeWorkflowExecutionResponse, error) {
 		return nil, serviceerror.NewNotFound("missing run")
 	}}})
 	_, err := c.ResetFailedExecution(t.Context(), ref, options)
@@ -169,7 +247,7 @@ func TestResetCanceledPreflight(t *testing.T) {
 	ref, options := resetFixture()
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	c := bindClient(t, resetSDK{service: describeService{describe: func(context.Context, *workflowservice.DescribeWorkflowExecutionRequest) (*workflowservice.DescribeWorkflowExecutionResponse, error) {
+	c := bindResetClient(t, resetSDK{service: describeService{describe: func(context.Context, *workflowservice.DescribeWorkflowExecutionRequest) (*workflowservice.DescribeWorkflowExecutionResponse, error) {
 		cancel()
 		return failedRun(ref), nil
 	}}})
@@ -195,7 +273,7 @@ func TestResetPreservesUncertainAcceptance(t *testing.T) {
 		{"original run", &workflowservice.ResetWorkflowExecutionResponse{RunId: ref.RunID}, nil, ErrResetAcceptanceUnknown, workflow.ErrState},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			c := bindClient(t, resetSDK{
+			c := bindResetClient(t, resetSDK{
 				service: describeService{describe: func(context.Context, *workflowservice.DescribeWorkflowExecutionRequest) (*workflowservice.DescribeWorkflowExecutionResponse, error) {
 					return failedRun(ref), nil
 				}},

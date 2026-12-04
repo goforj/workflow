@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/goforj/workflow"
+	"github.com/goforj/workflow/examples/intake"
 )
 
 const pilotLease = 5 * time.Second
@@ -40,12 +41,15 @@ func TestPostgresApprovalPilot(t *testing.T) {
 	seedPilotHistory(t, ctx, store)
 
 	original, _ := openPilotEngine(t, ctx, primaryDSN, false)
-	require(t, expenseApproval.Register(original, pilotActions(address, "").run), nil)
-	exercisePilotLoad(t, ctx, producer, original)
+	replica, _ := openPilotEngine(t, ctx, primaryDSN, false)
+	for _, worker := range []*workflow.Engine{original, replica} {
+		require(t, expenseApproval.Register(worker, pilotActions(address, "").run), nil)
+	}
+	exercisePilotLoad(t, ctx, producer, original, replica)
 
 	_, err := expenseApproval.Start(ctx, producer, pilotWaitingID, pilotWaitingID)
 	require(t, err, nil)
-	stopOriginal := startPilotWorker(t, ctx, original, nil)
+	stopOriginal := startPilotWorker(t, ctx, original, 4, nil)
 	awaitRun(t, ctx, producer, pilotWaitingID, workflow.Waiting, "first review")
 	stopOriginal()
 
@@ -84,14 +88,19 @@ func TestPostgresApprovalPilot(t *testing.T) {
 	require(t, err, nil)
 	sendPilotReviews(t, ctx, replacementProducer, pilotNewID)
 	sendPilotReviews(t, ctx, replacementProducer, pilotWaitingID)
-	startPilotWorker(t, ctx, replacement, func(event workflow.WorkerEvent) {
+	startPilotWorker(t, ctx, replacement, 4, func(event workflow.WorkerEvent) {
 		if event.Err != nil && !errors.Is(event.Err, context.Canceled) {
 			t.Errorf("replacement %s %s: %v", event.Operation, event.RunID, event.Err)
 		}
 	})
 
-	awaitRunWithin(t, ctx, replacementProducer, pilotCrashID, workflow.Completed, "", 3*pilotLease)
-	t.Logf("interrupted approval recovered in %s after PostgreSQL failover", time.Since(failover).Round(time.Millisecond))
+	recoveryLimit := pilotTarget(t, "WORKFLOW_PILOT_RECOVERY_LIMIT", 3*pilotLease)
+	awaitRunWithin(t, ctx, replacementProducer, pilotCrashID, workflow.Completed, "", recoveryLimit)
+	recovery := time.Since(failover)
+	if recovery > recoveryLimit {
+		t.Fatalf("recovery took %s after failover, target %s", recovery, recoveryLimit)
+	}
+	t.Logf("interrupted approval recovered in %s after PostgreSQL failover (target %s)", recovery.Round(time.Millisecond), recoveryLimit)
 	for _, item := range []struct {
 		id         string
 		definition workflow.Definition[string, []string]
@@ -138,30 +147,72 @@ func seedPilotHistory(t *testing.T, ctx context.Context, store workflow.Store) {
 	}
 }
 
-// exercisePilotLoad measures admission with mixed HTTP latencies and retained history.
-func exercisePilotLoad(t *testing.T, ctx context.Context, producer, worker *workflow.Engine) {
+// exercisePilotLoad measures admission after authenticated intake with independent worker pools.
+func exercisePilotLoad(t *testing.T, ctx context.Context, producer *workflow.Engine, replicas ...*workflow.Engine) {
 	t.Helper()
+	app, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "intake.db"))
+	require(t, err, nil)
+	t.Cleanup(func() { require(t, app.Close(), nil) })
+	_, err = app.ExecContext(ctx, intake.Schema)
+	require(t, err, nil)
+	const token = "workflow-pilot-intake"
+	server := httptest.NewServer(intake.Handler(app, token))
+	t.Cleanup(server.Close)
+	postPilotExpense(t, ctx, server, "unauthorized", "", http.StatusUnauthorized)
+
 	completed := make(chan string, pilotRunCount)
-	worker.SetObserver(func(_ context.Context, event workflow.Event) {
-		if event.Run.Status == workflow.Completed {
+	var mu sync.Mutex
+	submitted := make(map[string]time.Time, pilotRunCount)
+	var lags []time.Duration
+	onCommit := func(_ context.Context, event workflow.Event) {
+		switch {
+		case event.Run.Status == workflow.Running && event.Previous == workflow.Pending:
+			mu.Lock()
+			lags = append(lags, event.At.Sub(submitted[event.Run.ID]))
+			mu.Unlock()
+		case event.Run.Status == workflow.Completed:
 			completed <- event.Run.ID
 		}
-	})
-	var lags []time.Duration
-	stop := startPilotWorker(t, ctx, worker, func(event workflow.WorkerEvent) {
-		if event.Operation == "advance" {
-			lags = append(lags, event.Lag)
-		}
+	}
+	onWorker := func(event workflow.WorkerEvent) {
 		if event.Err != nil && !errors.Is(event.Err, context.Canceled) {
 			t.Errorf("load %s %s: %v", event.Operation, event.RunID, event.Err)
 		}
-	})
+	}
+	var stops []func()
+	for _, worker := range replicas {
+		worker.SetObserver(onCommit)
+		stops = append(stops, startPilotWorker(t, ctx, worker, 4, onWorker))
+	}
 	started := time.Now()
 	for i := range pilotRunCount {
-		id := fmt.Sprintf("expense-load-%03d", i)
-		_, err := expenseApproval.Start(ctx, producer, id, id)
+		postPilotExpense(t, ctx, server, fmt.Sprintf("expense-load-%03d", i), token, http.StatusAccepted)
+	}
+	// Resubmitting the same request keeps its single durable outbox entry.
+	postPilotExpense(t, ctx, server, "expense-load-000", token, http.StatusAccepted)
+	start := func(ctx context.Context, expense intake.Expense) error {
+		mu.Lock()
+		submitted[expense.ID] = time.Now()
+		mu.Unlock()
+		if _, err := expenseApproval.Start(ctx, producer, expense.ID, expense.ID); err != nil {
+			return err
+		}
+		if err := reviews.Send(ctx, producer, expense.ID, "first", "Priya"); err != nil {
+			return err
+		}
+		return reviews.Send(ctx, producer, expense.ID, "second", "Alex")
+	}
+	for range pilotRunCount {
+		delivered, err := intake.Relay(ctx, app, start)
 		require(t, err, nil)
-		sendPilotReviews(t, ctx, producer, id)
+		if !delivered {
+			t.Fatal("intake entry was not delivered")
+		}
+	}
+	delivered, err := intake.Relay(ctx, app, start)
+	require(t, err, nil)
+	if delivered {
+		t.Fatal("intake submitted an extra approval")
 	}
 	for range pilotRunCount {
 		select {
@@ -171,20 +222,56 @@ func exercisePilotLoad(t *testing.T, ctx context.Context, producer, worker *work
 			t.Fatal("load exceeded the pilot deadline")
 		}
 	}
-	stop()
-	worker.SetObserver(nil)
-	if len(lags) < pilotRunCount {
-		t.Fatalf("captured %d advances for %d runs", len(lags), pilotRunCount)
+	for i, stop := range stops {
+		stop()
+		replicas[i].SetObserver(nil)
+	}
+	if len(lags) != pilotRunCount {
+		t.Fatalf("captured %d first admissions for %d runs", len(lags), pilotRunCount)
 	}
 	slices.Sort(lags)
-	t.Logf("%d approvals with %d retained runs, eight slots and 20 to 180 ms HTTP calls completed in %s. P95 admission lag %s.",
-		pilotRunCount, pilotRetained, time.Since(started).Round(time.Millisecond), lags[(len(lags)-1)*95/100].Round(time.Millisecond))
+	p95 := lags[(len(lags)-1)*95/100]
+	limit := pilotTarget(t, "WORKFLOW_PILOT_ADMISSION_LIMIT", 5*time.Second)
+	if p95 > limit {
+		t.Fatalf("p95 admission lag %s exceeded target %s", p95, limit)
+	}
+	t.Logf("%d authenticated approvals with %d retained runs and %d worker pools completed in %s. P95 admission lag %s (target %s).",
+		pilotRunCount, pilotRetained, len(replicas), time.Since(started).Round(time.Millisecond), p95.Round(time.Millisecond), limit)
+}
+
+// pilotTarget uses explicit acceptance limits for the disposable environment.
+func pilotTarget(t *testing.T, name string, fallback time.Duration) time.Duration {
+	t.Helper()
+	value := os.Getenv(name)
+	if value == "" {
+		return fallback
+	}
+	limit, err := time.ParseDuration(value)
+	if err != nil || limit <= 0 {
+		t.Fatalf("%s must be a positive duration", name)
+	}
+	return limit
+}
+
+// postPilotExpense submits a fixture through the same authenticated endpoint used by the intake example.
+func postPilotExpense(t *testing.T, ctx context.Context, server *httptest.Server, id, token string, want int) {
+	t.Helper()
+	body := strings.NewReader(fmt.Sprintf(`{"id":%q,"amount_cents":8290}`, id))
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL, body)
+	require(t, err, nil)
+	request.Header.Set("Authorization", "Bearer "+token)
+	response, err := server.Client().Do(request)
+	require(t, err, nil)
+	require(t, response.Body.Close(), nil)
+	if response.StatusCode != want {
+		t.Fatalf("intake %s returned %d, want %d", id, response.StatusCode, want)
+	}
 }
 
 // startPilotWorker runs a normal worker and lets each phase drain before switching databases.
-func startPilotWorker(t *testing.T, ctx context.Context, engine *workflow.Engine, observe func(workflow.WorkerEvent)) func() {
+func startPilotWorker(t *testing.T, ctx context.Context, engine *workflow.Engine, slots int, observe func(workflow.WorkerEvent)) func() {
 	t.Helper()
-	worker, err := workflow.NewWorker(engine, workflow.WorkerConfig{Concurrency: 8, PollMin: 10 * time.Millisecond, PollMax: 100 * time.Millisecond, Observe: observe})
+	worker, err := workflow.NewWorker(engine, workflow.WorkerConfig{Concurrency: slots, PollMin: 10 * time.Millisecond, PollMax: 100 * time.Millisecond, Observe: observe})
 	require(t, err, nil)
 	work, cancel := context.WithCancel(ctx)
 	done := make(chan error, 1)

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sync"
 	"sync/atomic"
 
 	"github.com/goforj/workflow"
@@ -47,9 +48,22 @@ func recoverApproval(ctx context.Context, out io.Writer, address string) error {
 	if err != nil {
 		return err
 	}
+	// One process owns this fixture's workflow ID. Its start and reset share a lock.
+	var writer sync.Mutex
+	runs, err = runs.WithResetCoordinator(func(ctx context.Context, _, _ string, reset func(context.Context) (temporal.ExecutionRef, error)) (temporal.ExecutionRef, error) {
+		writer.Lock()
+		defer writer.Unlock()
+		return reset(ctx)
+	})
+	if err != nil {
+		return err
+	}
 	expense := Expense{ID: "EXP-42", AmountCents: 8290, Reviewer: "Priya"}
 	id := expense.ID + ":approval-and-export:" + rand.Text()
-	if err := runs.Start(ctx, id, exportDefinition, expense); err != nil {
+	writer.Lock()
+	err = runs.Start(ctx, id, exportDefinition, expense)
+	writer.Unlock()
+	if err != nil {
 		return err
 	}
 	if err := runs.Signal(ctx, id, approvalSignal, Decision{Approved: true}); err != nil {

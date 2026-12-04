@@ -164,7 +164,7 @@ return decision, nil
 
 #### Definition
 
-Pair a versioned name with the input and result types. Register the handler on the worker, then use the same definition to submit an expense by run ID. [Deploy compatible definitions](docs/runtime.md#deploy-workflow-changes)
+Pair a versioned name with the input and result types. Register the handler on the worker, then use the same definition to submit an expense by run ID. Starts by name against that typed registration also enable ordered replay. [Deploy compatible definitions](docs/runtime.md#deploy-workflow-changes)
 
 ```go
 const approval = workflow.Definition[string, string]("expense-approval.v1")
@@ -218,9 +218,7 @@ Poll the store for due runs. The database example processes up to four runs at a
 worker, err := workflow.NewWorker(engine, workflow.WorkerConfig{
 	Concurrency: workerConcurrency,
 	Observe: func(event workflow.WorkerEvent) {
-		if event.Err != nil {
-			logger.Printf("%s %s: %v", event.Operation, event.RunID, event.Err)
-		}
+		recordWorkerEvent(workerMetrics, logger, event)
 	},
 })
 if err != nil {
@@ -556,6 +554,7 @@ Call `DispatchDue` periodically to publish due runs to Queue. [Scheduling and re
 
 ```go
 if err := adapter.DispatchDue(ctx, 10); err != nil {
+	dispatchErrors.Add(1)
 	return err
 }
 ```
@@ -649,7 +648,7 @@ if len(page.Executions) > 0 {
 
 #### ResetFailedExecution
 
-After repairing the ledger, use the workflow task that scheduled the failed export as the reset boundary. Temporal creates a new run under the same workflow ID. [Choose a reset boundary](docs/temporal.md#recover-a-failed-execution)
+Configure a reset coordinator before calling this operator API. After repairing the ledger, use the workflow task that scheduled the failed export as the reset boundary. Temporal creates a new run under the same workflow ID. [Coordinate a reset and choose its boundary](docs/temporal.md#recover-a-failed-execution)
 
 ```go
 options := temporal.ResetOptions{

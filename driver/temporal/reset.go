@@ -14,6 +14,24 @@ import (
 // run. Inspect the current execution before attempting another reset.
 var ErrResetAcceptanceUnknown = errors.New("workflow: Temporal reset acceptance unknown")
 
+// ResetCoordinator runs reset synchronously under exclusive ownership of the
+// namespace and workflow ID. All paths that can replace the current execution
+// must use the same coordination mechanism. Invoke reset once and return its
+// result or a verified replacement. Reconcile an uncertain reset before releasing
+// ownership to another writer.
+type ResetCoordinator func(ctx context.Context, namespace, workflowID string, reset func(context.Context) (ExecutionRef, error)) (ExecutionRef, error)
+
+// WithResetCoordinator enables reset on a copy of this client. Ordinary client
+// operations continue to borrow the same SDK client and task queue.
+func (c *Client) WithResetCoordinator(coordinate ResetCoordinator) (*Client, error) {
+	if coordinate == nil {
+		return nil, workflow.ErrInvalid
+	}
+	configured := *c
+	configured.coordinateReset = coordinate
+	return &configured, nil
+}
+
 // ResetOptions supplies the Temporal namespace, replay boundary, and audit details.
 type ResetOptions struct {
 	// Namespace is the target of both the preflight read and the reset request.
@@ -32,9 +50,9 @@ type ResetOptions struct {
 // history. Later signals, updates, Nexus operations, and cancellation requests
 // are excluded from reapplication.
 //
-// Temporal can terminate the current execution when processing a reset.
-// The preflight check and reset are separate service calls. Serialize reset
-// requests and other operations that can replace the run with this workflow ID.
+// A client must have a ResetCoordinator or the call returns ErrUnsupported.
+// Temporal can terminate the current execution at reset time, so the coordinator
+// must cover both the preflight and the reset RPC.
 func (c *Client) ResetFailedExecution(ctx context.Context, ref ExecutionRef, options ResetOptions) (ExecutionRef, error) {
 	if !validName(ref.WorkflowID) || !validName(ref.RunID) || !validName(options.Namespace) ||
 		!validName(options.RequestID) || !validName(options.Reason) || options.WorkflowTaskFinishEventID <= 1 {
@@ -43,7 +61,23 @@ func (c *Client) ResetFailedExecution(ctx context.Context, ref ExecutionRef, opt
 	if err := ctx.Err(); err != nil {
 		return ExecutionRef{}, err
 	}
+	if c.coordinateReset == nil {
+		return ExecutionRef{}, workflow.ErrUnsupported
+	}
+	replacement, err := c.coordinateReset(ctx, options.Namespace, ref.WorkflowID, func(owned context.Context) (ExecutionRef, error) {
+		if err := owned.Err(); err != nil {
+			return ExecutionRef{}, err
+		}
+		return c.resetFailedExecution(owned, ref, options)
+	})
+	if err == nil && (replacement.WorkflowID != ref.WorkflowID || !validName(replacement.RunID) || replacement.RunID == ref.RunID) {
+		return ExecutionRef{}, errors.Join(ErrResetAcceptanceUnknown, workflow.ErrState)
+	}
+	return replacement, err
+}
 
+// resetFailedExecution checks the current execution while the coordinator owns the workflow ID.
+func (c *Client) resetFailedExecution(ctx context.Context, ref ExecutionRef, options ResetOptions) (ExecutionRef, error) {
 	// Use the same explicit namespace for both calls. SDK Reset does not
 	// populate Namespace from the borrowed client's configuration.
 	current, err := c.sdk.WorkflowService().DescribeWorkflowExecution(ctx, &workflowservice.DescribeWorkflowExecutionRequest{

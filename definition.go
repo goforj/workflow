@@ -17,12 +17,13 @@ const (
 	StartedExisting StartOutcome = "existing"
 )
 
-// Register binds the typed handler on a worker.
+// Register binds the typed handler and enables ordered replay for new runs started by name.
 func (d Definition[I, O]) Register(engine *Engine, handle func(*Run, I) (O, error)) error {
-	return RegisterResult(engine, string(d), handle)
+	return registerResult(engine, string(d), true, handle)
 }
 
 // Start submits typed input from a producer without registering a local handler.
+// An existing unordered run returns ErrConflict even when its input matches.
 func (d Definition[I, O]) Start(ctx context.Context, engine *Engine, id string, input I) (StartOutcome, error) {
 	if !validName(string(d)) {
 		return "", ErrInvalid

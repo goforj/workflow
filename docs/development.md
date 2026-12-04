@@ -15,7 +15,7 @@ make test-temporal
 
 Call `workflowtest.CheckStore(t.Context(), store)` with an empty disposable instance for the base contract. Use `workflowtest.CheckSharedStore` and `workflowtest.CheckSharedRetention` with independent connections to one disposable store for concurrency, key ordering, and stale retention candidates.
 
-`test-pilot` runs the expense approval against a disposable PostgreSQL primary and synchronous standby. It measures admission lag over mixed HTTP step latencies with retained runs. It kills a worker after the ledger acknowledges a write, promotes the standby, and starts a worker serving two definition versions. The test verifies the original decisions and a single ledger effect per idempotency key. It measures the fixture's recovery time so you can compare it with your deployment's targets.
+`test-pilot` stages authenticated expense requests through the SQLite application outbox. Two independent PostgreSQL worker pools process the approvals against a seeded store. The test kills a worker after the ledger acknowledges a write, promotes a synchronous standby, and runs both definition versions. It verifies the original decisions and a single ledger effect per idempotency key. For this disposable fixture the default limits are five seconds for p95 admission lag and fifteen seconds for failover recovery. Override them with `WORKFLOW_PILOT_ADMISSION_LIMIT` and `WORKFLOW_PILOT_RECOVERY_LIMIT` as Go durations.
 
 ## Release modules
 
@@ -40,6 +40,12 @@ Run the same consumer check on a commit before publishing. The candidate target 
 
 ```sh
 make release-check-candidate VERSION=v0.1.0 REVISION=HEAD
+```
+
+Rehearse rollback before publishing. Pass the previous tag to `test-upgrade` with the candidate commit as `REVISION`. It builds both revisions from their Git archives and drives the same SQLite run across the upgrade and rollback. The test checks both reviews in the result and one execution of each completed effect.
+
+```sh
+make test-upgrade VERSION=v0.1.0-rc.1 REVISION=HEAD
 ```
 
 The CI workflow checks the minimum and current Go lines. A push to the GoForj repository uses Codecov OIDC to upload the current unit profile. Verify the upload and GitHub checks for the release commit before publishing release notes.

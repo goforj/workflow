@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"expvar"
 	"fmt"
 	"log"
 	"time"
@@ -11,6 +12,8 @@ import (
 	"github.com/goforj/workflow"
 	"github.com/goforj/workflow/adapter/queue"
 )
+
+var dispatchErrors = expvar.NewInt("workflow_queue_dispatch_errors")
 
 // Invoice carries the reference and recipient needed for a payment reminder.
 type Invoice struct {
@@ -74,14 +77,23 @@ func example(ctx context.Context) (err error) {
 	if err := engine.Start(ctx, invoice.Number+":reminder", "invoice.reminder.v1", invoice); err != nil {
 		return err
 	}
+	if err := dispatchDue(ctx, adapter); err != nil {
+		return err
+	}
+
+	now = now.Add(24 * time.Hour)
+	return dispatchDue(ctx, adapter)
+}
+
+// dispatchDue reports scheduler failures without losing the store's next scan position.
+func dispatchDue(ctx context.Context, adapter *queueadapter.Adapter) error {
 	// begin queue-dispatch
 	if err := adapter.DispatchDue(ctx, 10); err != nil {
+		dispatchErrors.Add(1)
 		return err
 	}
 	// end queue-dispatch
-
-	now = now.Add(24 * time.Hour)
-	return adapter.DispatchDue(ctx, 10)
+	return nil
 }
 
 // Output:

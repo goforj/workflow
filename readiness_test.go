@@ -93,6 +93,56 @@ func TestGuardedDefinition(t *testing.T) {
 	}
 }
 
+// TestClientStartUsesTypedRegistration checks replay fences through the shared client.
+func TestClientStartUsesTypedRegistration(t *testing.T) {
+	ctx := t.Context()
+	store := NewMemoryStore()
+	original, _ := testEngine(t, store)
+	const approval = Definition[int, int]("approval.v1")
+	const reply = Signal[int]("decision")
+	handler := func(run *Run, _ int) (int, error) { return reply.Await(run) }
+	check(t, approval.Register(original, handler), nil)
+	var client Client = original
+	check(t, client.Start(ctx, "guarded", string(approval), 1), nil)
+	check(t, client.Start(ctx, "guarded", string(approval), 1), nil)
+	check(t, original.Advance(ctx, "guarded"), nil)
+	assertStatus(t, original, "guarded", Waiting)
+
+	legacy, err := New(store, Config{Clock: original.now})
+	check(t, err, nil)
+	check(t, RegisterResult(legacy, string(approval), handler), nil)
+	check(t, legacy.Start(ctx, "legacy", string(approval), 1), nil)
+	check(t, legacy.Advance(ctx, "legacy"), nil)
+	check(t, client.Start(ctx, "legacy", string(approval), 1), ErrConflict)
+	_, err = approval.Start(ctx, original, "legacy", 1)
+	check(t, err, ErrConflict)
+	view, err := original.InspectRevision(ctx, "legacy")
+	check(t, err, nil)
+	if view.Guarded || view.Run.Status != Waiting {
+		t.Fatalf("legacy run changed: %+v", view)
+	}
+
+	replacement, err := New(store, Config{Clock: original.now})
+	check(t, err, nil)
+	check(t, approval.Register(replacement, func(run *Run, input int) (int, error) {
+		if err := run.Do("inserted step", func(context.Context) error {
+			t.Error("incompatible worker ran an external step")
+			return nil
+		}); err != nil {
+			return 0, err
+		}
+		return handler(run, input)
+	}), nil)
+	check(t, reply.Send(ctx, client, "guarded", 42), nil)
+	check(t, replacement.Advance(ctx, "guarded"), nil)
+	if failed := assertStatus(t, original, "guarded", Failed); failed.Failure != "workflow checkpoint replay mismatch" {
+		t.Fatalf("failure = %q", failed.Failure)
+	}
+	check(t, reply.Send(ctx, client, "legacy", 43), nil)
+	check(t, original.Advance(ctx, "legacy"), nil)
+	assertStatus(t, original, "legacy", Completed)
+}
+
 // TestLegacyReplayChecksUnvisitedOperations uses old unordered state without rewriting it.
 func TestLegacyReplayChecksUnvisitedOperations(t *testing.T) {
 	ctx := t.Context()

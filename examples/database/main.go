@@ -31,9 +31,10 @@ func execute(ctx context.Context, args []string, out io.Writer, logger *log.Logg
 		return demo(ctx, out, logger)
 	}
 	command := args[0]
-	counts := map[string]int{"start": 2, "work": 1, "review": 4, "inspect": 2, "result": 2, "diagnose": 2, "retry": 4}
-	if len(args) != counts[command] {
-		return errors.New("use start RUN_ID, work, review RUN_ID MESSAGE_ID REVIEWER, inspect RUN_ID, result RUN_ID, diagnose RUN_ID, or retry RUN_ID REVISION COMMAND_ID")
+	counts := map[string]int{"start": 2, "work": 1, "review": 4, "inspect": 2, "result": 2, "diagnose": 2,
+		"retry": 4, "cancel": 2, "prune": 3, "check-replay": 2}
+	if command != "list" && len(args) != counts[command] {
+		return errors.New("use start RUN_ID, work, review RUN_ID MESSAGE_ID REVIEWER, inspect RUN_ID, result RUN_ID, diagnose RUN_ID, retry RUN_ID REVISION COMMAND_ID, cancel RUN_ID, prune CUTOFF LIMIT, check-replay RUN_ID, or list [-definition NAME] [-status STATUS] [-after ID] [-limit COUNT]")
 	}
 	store, closeStore, err := databaseFromEnv().open(ctx, command == "start")
 	if err != nil {
@@ -70,6 +71,17 @@ func execute(ctx context.Context, args []string, out io.Writer, logger *log.Logg
 			return err
 		}
 		return engine.RetryFailed(ctx, args[1], revision, args[3])
+	case "cancel":
+		return engine.Cancel(ctx, args[1])
+	case "prune":
+		return pruneRuns(ctx, engine, args[1], args[2], out)
+	case "check-replay":
+		if err := registerApproval(engine, io.Discard); err != nil {
+			return err
+		}
+		return engine.CheckReplay(ctx, args[1])
+	case "list":
+		return listRuns(ctx, engine, args[1:], out)
 	default:
 		return printResult(ctx, engine, args[1], out)
 	}
@@ -113,8 +125,8 @@ func diagnose(ctx context.Context, engine *workflow.Engine, id string, out io.Wr
 	if err != nil {
 		return err
 	}
-	if _, err := fmt.Fprintf(out, "%s %s revision=%d due=%v overdue=%s lease_losses=%d %s\n",
-		view.Run.Definition, view.Run.Status, view.Revision, view.Run.DueAt, view.Overdue, view.ClaimLosses, view.Run.Failure); err != nil {
+	if _, err := fmt.Fprintf(out, "%s %s revision=%d guarded=%t due=%v overdue=%s lease_losses=%d %s\n",
+		view.Run.Definition, view.Run.Status, view.Revision, view.Guarded, view.Run.DueAt, view.Overdue, view.ClaimLosses, view.Run.Failure); err != nil {
 		return err
 	}
 	for _, checkpoint := range view.Checkpoints {

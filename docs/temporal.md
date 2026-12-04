@@ -16,6 +16,8 @@ When acting on an execution returned by `ListExecutions`, pass its `Ref` to `Sig
 
 Durability belongs to the Temporal execution and its event history. Keep external I/O in registered activities and use Temporal's workflow APIs for timing and messaging. Keep activity side effects safe to repeat when retries are enabled.
 
+For an application outbox, keep the namespace, workflow ID, definition, and original input with the submission. After an unconfirmed start, resolve the exact execution and check the definition and input in its start history with the application's payload converter. Mark the entry delivered only after verifying the intended submission. A duplicate-ID conflict alone identifies an occupied ID. Keep mismatches visible for operator review.
+
 Use the same SDK client directly for queries, updates, start options such as execution timeouts and search attributes, schedules, or native administration. In the workflow definition, use the SDK for child workflows, worker versioning, and Continue-As-New. [Temporal Go SDK client API](https://github.com/temporalio/sdk-go/blob/v1.45.0/client/client.go) · [Temporal Go workflow guide](https://docs.temporal.io/develop/go/workflows)
 
 ## Inspect failed executions
@@ -38,11 +40,13 @@ expenses.request-approval.v1: failed after 3 attempts
 
 ## Recover a failed execution
 
-After you fix the cause of an activity failure, call `ResetFailedExecution` with the failed run's exact workflow ID and run ID. Pass the Temporal namespace, an audit reason, and a request ID you can reuse if you repeat the same reset. The namespace must match the namespace you inspected.
+After you fix the cause of an activity failure, configure the operator client with `WithResetCoordinator`. The coordinator reserves exclusive ownership of the namespace and workflow ID before the preflight read. Call `ResetFailedExecution` with the failed run's exact workflow ID and run ID, its namespace, an audit reason, and a request ID you can reuse after a lost response. A client without a coordinator returns `workflow.ErrUnsupported`.
 
 Set `WorkflowTaskFinishEventID` to the activity summary's `WorkflowTaskCompletedEventID`. Temporal creates a new run under the same workflow ID and retains history before the selected event. Completed activities in that history reuse their recorded results. Activities scheduled by the selected workflow task or any later task can execute again. Signals, updates, Nexus operations, and cancellation requests after the boundary are excluded from reapplication.
 
-The driver checks that the supplied run is still the current failed run. It returns `workflow.ErrConflict` when another run is current and `workflow.ErrClosed` when the current run has a different status. Temporal can terminate a newer run if it becomes current between the check and the reset. Coordinate resets and other operations that can replace the same workflow ID. If the driver returns `temporal.ErrResetAcceptanceUnknown`, hold the per-workflow coordination lock and inspect the current execution. If it changed, read the replacement history and verify the reset workflow-task failure event at the selected boundary, including its base and replacement run IDs before accepting the replacement. If the original failed run is still current, retry the same run reference, boundary, and request ID. Use a new request ID only for a new operator decision.
+The driver checks that the supplied run is still the current failed run. It returns `workflow.ErrConflict` when another run is current and `workflow.ErrClosed` when the current run has a different status. Temporal can terminate a newer run if it becomes current between the check and the reset. Every path that can replace the workflow ID, including native SDK and administrative commands, needs the same coordination policy. A single-process lock fits the example because it owns its generated workflow ID for the entire run. For shared operation, give the maintenance process exclusive ownership or use coordination shared by all writers.
+
+If the reset callback returns `temporal.ErrResetAcceptanceUnknown`, keep ownership while you inspect the current execution. If it changed, read the replacement history and verify the reset marker, boundary, base run ID, and replacement run ID. If the original failed run remains current, reconcile the same request ID and boundary under that ownership. Use a new request ID for a new operator decision.
 
 Run the recovery example against a development Temporal service. It fixes a simulated ledger outage, resets the failed expense export, and gets the result from the replacement run. The recorded approval and the completed notification activity carry over.
 

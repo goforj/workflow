@@ -103,7 +103,10 @@ type Engine struct {
 	stepObserver func(StepEvent)
 }
 
-type definition func(*Run, json.RawMessage) (json.RawMessage, error)
+type definition struct {
+	handle  func(*Run, json.RawMessage) (json.RawMessage, error)
+	guarded bool
+}
 
 type runState struct {
 	Version       int                     `json:"version"`
@@ -169,13 +172,13 @@ func Register[T any](engine *Engine, name string, handle func(*Run, T) error) er
 	if handle == nil {
 		return ErrInvalid
 	}
-	return register(engine, name, func(run *Run, input T) (json.RawMessage, error) {
+	return register(engine, name, false, func(run *Run, input T) (json.RawMessage, error) {
 		return nil, handle(run, input)
 	})
 }
 
 // register shares the durable name and input contract between workflow definitions.
-func register[T any](engine *Engine, name string, handle func(*Run, T) (json.RawMessage, error)) error {
+func register[T any](engine *Engine, name string, guarded bool, handle func(*Run, T) (json.RawMessage, error)) error {
 	if !validName(name) {
 		return ErrInvalid
 	}
@@ -184,24 +187,27 @@ func register[T any](engine *Engine, name string, handle func(*Run, T) (json.Raw
 	if _, exists := engine.definitions[name]; exists {
 		return ErrConflict
 	}
-	engine.definitions[name] = func(run *Run, raw json.RawMessage) (json.RawMessage, error) {
+	engine.definitions[name] = definition{guarded: guarded, handle: func(run *Run, raw json.RawMessage) (json.RawMessage, error) {
 		var input T
 		if err := json.Unmarshal(raw, &input); err != nil {
 			return nil, run.replayMismatch("workflow input", ErrState)
 		}
 		return handle(run, input)
-	}
+	}}
 	return nil
 }
 
 // Start persists a run that a worker can advance. Repeating the same ID,
 // definition, and JSON input is safe even after an ambiguous storage error.
+// A registration through Definition requires ordered replay. Use the original
+// registration path to reconcile a start for an older, unordered run.
 // After a run is purged its ID remains reserved and Start returns ErrPurged.
 func (e *Engine) Start(ctx context.Context, id, name string, input any) error {
-	if e.definition(name) == nil && validName(id) {
+	registered := e.definition(name)
+	if registered.handle == nil && validName(id) {
 		return ErrDefinition
 	}
-	_, err := e.start(ctx, id, name, input, false)
+	_, err := e.start(ctx, id, name, input, registered.guarded)
 	return err
 }
 
@@ -236,6 +242,9 @@ func (e *Engine) start(ctx context.Context, id, name string, input any, guarded 
 	}
 	if existing.Definition != name || !bytes.Equal(existing.Input, value) {
 		return "", ErrConflict
+	}
+	if guarded && !existing.Guarded {
+		return "", fmt.Errorf("%w: existing run has unordered checkpoints", ErrConflict)
 	}
 	return StartedExisting, nil
 }
@@ -416,7 +425,7 @@ func (e *Engine) Advance(ctx context.Context, id string) error {
 	if record.DueAt.IsZero() || record.DueAt.After(now) {
 		return nil
 	}
-	handle := e.definition(state.Definition)
+	handle := e.definition(state.Definition).handle
 	if handle == nil {
 		return ErrDefinition
 	}
@@ -491,7 +500,7 @@ func (e *Engine) Advance(ctx context.Context, id string) error {
 
 // invoke distinguishes application failures from a normal suspension and keeps
 // application error text and panic values out of persisted state.
-func invoke(handle definition, run *Run, input json.RawMessage) (result json.RawMessage, failure string) {
+func invoke(handle func(*Run, json.RawMessage) (json.RawMessage, error), run *Run, input json.RawMessage) (result json.RawMessage, failure string) {
 	defer func() {
 		if recover() != nil {
 			failure = "workflow panicked"

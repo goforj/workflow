@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/goforj/workflow"
 	"github.com/goforj/workflow/driver/sqlite"
@@ -20,8 +21,7 @@ func TestIntakeCommitsBeforeSubmission(t *testing.T) {
 	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "app.db"))
 	require(t, err, nil)
 	t.Cleanup(func() { require(t, db.Close(), nil) })
-	_, err = db.ExecContext(ctx, `CREATE TABLE expenses (id TEXT PRIMARY KEY, amount INTEGER NOT NULL);
-		CREATE TABLE outbox (id TEXT PRIMARY KEY, delivered INTEGER NOT NULL DEFAULT 0);
+	_, err = db.ExecContext(ctx, Schema+`
 		CREATE TRIGGER reject_outbox BEFORE INSERT ON outbox
 		BEGIN SELECT RAISE(ABORT, 'simulated write failure'); END`)
 	require(t, err, nil)
@@ -68,9 +68,17 @@ func TestIntakeCommitsBeforeSubmission(t *testing.T) {
 	}
 	_, err = engine.Inspect(ctx, "EXP-42")
 	require(t, err, workflow.ErrNotFound)
-	_, err = Relay(ctx, db, start)
+	clock := time.Unix(10, 0)
+	now := func() time.Time { return clock }
+	_, err = relay(ctx, db, start, now)
 	require(t, err, workflow.ErrCommitUnknown)
-	delivered, err := Relay(ctx, db, start)
+	delivered, err := relay(ctx, db, start, now)
+	require(t, err, nil)
+	if delivered {
+		t.Fatal("submission retried before its backoff")
+	}
+	clock = clock.Add(time.Second)
+	delivered, err = relay(ctx, db, start, now)
 	require(t, err, nil)
 	if !delivered {
 		t.Fatal("outbox did not reconcile the original start")
@@ -80,6 +88,87 @@ func TestIntakeCommitsBeforeSubmission(t *testing.T) {
 	if delivered {
 		t.Fatal("delivered entry was submitted again")
 	}
+}
+
+// TestRelaySkipsRejectedAndBackedOffEntries checks that one bad entry cannot block later starts.
+func TestRelaySkipsRejectedAndBackedOffEntries(t *testing.T) {
+	ctx := t.Context()
+	db := openOutbox(t)
+	for _, id := range []string{"A", "B", "C"} {
+		require(t, stage(ctx, db, Expense{ID: id, Amount: 100}), nil)
+	}
+	now := func() time.Time { return time.Unix(10, 0) }
+	var selected []string
+	start := func(_ context.Context, expense Expense) error {
+		selected = append(selected, expense.ID)
+		switch expense.ID {
+		case "A":
+			return workflow.ErrConflict
+		case "B":
+			return errors.New("backend offline")
+		default:
+			return nil
+		}
+	}
+	_, err := relay(ctx, db, start, now)
+	require(t, err, workflow.ErrConflict)
+	if _, err := relay(ctx, db, start, now); err == nil {
+		t.Fatal("transient failure was lost")
+	}
+	delivered, err := relay(ctx, db, start, now)
+	require(t, err, nil)
+	if !delivered || strings.Join(selected, "") != "ABC" {
+		t.Fatalf("delivered = %t, selected %v", delivered, selected)
+	}
+	var state, failure string
+	require(t, db.QueryRowContext(ctx, "SELECT state, failure FROM outbox WHERE id = 'A'").Scan(&state, &failure), nil)
+	if state != "failed" || failure != "submission rejected" {
+		t.Fatalf("rejected entry = %s %s", state, failure)
+	}
+}
+
+// TestRelayFencesExpiredReservations checks recovery and prevents a stale writer from replacing it.
+func TestRelayFencesExpiredReservations(t *testing.T) {
+	ctx := t.Context()
+	db := openOutbox(t)
+	require(t, stage(ctx, db, Expense{ID: "A", Amount: 100}), nil)
+	clock := time.Unix(10, 0)
+	now := func() time.Time { return clock }
+	start := func(context.Context, Expense) error {
+		t.Fatal("claimed entry was submitted while its reservation was active")
+		return nil
+	}
+	_, err := relay(ctx, db, func(context.Context, Expense) error {
+		delivered, err := relay(ctx, db, start, now)
+		require(t, err, nil)
+		if delivered {
+			t.Fatal("relay reported delivery without a submission")
+		}
+		clock = clock.Add(reservation)
+		delivered, err = relay(ctx, db, func(context.Context, Expense) error { return nil }, now)
+		require(t, err, nil)
+		if !delivered {
+			t.Fatal("expired reservation was not recovered")
+		}
+		return workflow.ErrInvalid
+	}, now)
+	require(t, err, workflow.ErrConflict)
+	var state string
+	require(t, db.QueryRowContext(ctx, "SELECT state FROM outbox WHERE id = 'A'").Scan(&state), nil)
+	if state != "delivered" {
+		t.Fatalf("stale reservation set state to %s", state)
+	}
+}
+
+// openOutbox prepares a disposable SQLite database for relay tests.
+func openOutbox(t *testing.T) *sql.DB {
+	t.Helper()
+	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "app.db"))
+	require(t, err, nil)
+	t.Cleanup(func() { require(t, db.Close(), nil) })
+	_, err = db.ExecContext(t.Context(), Schema)
+	require(t, err, nil)
+	return db
 }
 
 // require reports errors at the failing intake operation.

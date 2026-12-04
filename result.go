@@ -13,10 +13,15 @@ var ErrNoResult = errors.New("workflow: completed run has no result")
 // RegisterResult binds a workflow that returns a JSON-encodable result. The
 // result is saved with the completed status and must fit the run's value limit.
 func RegisterResult[T, R any](engine *Engine, name string, handle func(*Run, T) (R, error)) error {
+	return registerResult(engine, name, false, handle)
+}
+
+// registerResult applies the same output encoding to both registration paths.
+func registerResult[T, R any](engine *Engine, name string, guarded bool, handle func(*Run, T) (R, error)) error {
 	if handle == nil {
 		return ErrInvalid
 	}
-	return register(engine, name, func(run *Run, input T) (json.RawMessage, error) {
+	return register(engine, name, guarded, func(run *Run, input T) (json.RawMessage, error) {
 		value, err := handle(run, input)
 		if err != nil || run.park.Name != "" {
 			return nil, err

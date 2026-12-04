@@ -30,7 +30,7 @@ copy_temporal_example() {
 
 copy_database_example() {
 	source_dir="$repo_root/examples/database"
-	cp "$source_dir/main.go" "$source_dir/approval.go" "$source_dir/store.go" "$source_dir/worker.go" "$1"
+	cp "$source_dir/main.go" "$source_dir/approval.go" "$source_dir/operator.go" "$source_dir/store.go" "$source_dir/worker.go" "$1"
 }
 
 write_sql_consumer() {

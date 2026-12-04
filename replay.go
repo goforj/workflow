@@ -23,7 +23,7 @@ func (e *Engine) CheckReplay(ctx context.Context, id string) error {
 	if state.Purged {
 		return ErrPurged
 	}
-	handle := e.definition(state.Definition)
+	handle := e.definition(state.Definition).handle
 	if handle == nil {
 		return ErrDefinition
 	}

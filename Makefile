@@ -4,7 +4,7 @@ export GOWORK := off
 MODULES := $(shell awk '$$1 == "published" || $$1 == "tooling" { print $$2 }' scripts/module-manifest.txt)
 PUBLISHED := $(shell awk '$$1 == "published" { print $$2 }' scripts/module-manifest.txt)
 
-.PHONY: help test test-race test-integration test-sql test-pilot test-redis test-temporal test-coverage vet tidy check-tidy check-format modules-check generate check-generated release-plan release-check release-check-candidate
+.PHONY: help test test-race test-integration test-sql test-pilot test-redis test-temporal test-upgrade test-coverage vet tidy check-tidy check-format modules-check generate check-generated release-plan release-check release-check-candidate
 
 help: ## Show available commands.
 	@awk 'BEGIN {FS = ":.*## "} /^[a-z-]+:.*## / {printf "  %-18s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -32,6 +32,9 @@ test-redis: ## Exercise Queue recovery against a disposable Redis broker.
 
 test-temporal: ## Run the native approval example and worker recovery against real Temporal.
 	@scripts/test-temporal.sh
+
+test-upgrade: ## Rehearse upgrading and rolling back a waiting run with VERSION set to the prior tag.
+	@sh scripts/test-upgrade.sh "$(VERSION)" "$(REVISION)"
 
 test-coverage: ## Require exact unit coverage across all runtime modules.
 	@mkdir -p coverage

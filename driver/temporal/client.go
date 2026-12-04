@@ -22,8 +22,9 @@ var ErrAcceptanceUnknown = errors.New("workflow: Temporal start acceptance unkno
 
 // Client controls one Temporal namespace and selects a task queue for its starts.
 type Client struct {
-	sdk       client.Client
-	taskQueue string
+	sdk             client.Client
+	taskQueue       string
+	coordinateReset ResetCoordinator
 }
 
 var _ workflow.Client = (*Client)(nil)

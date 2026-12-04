@@ -8,12 +8,27 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/goforj/workflow"
 )
+
+// Schema creates the application and outbox tables for the SQLite example.
+const Schema = `CREATE TABLE IF NOT EXISTS expenses (id TEXT PRIMARY KEY, amount INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS outbox (
+	id TEXT PRIMARY KEY REFERENCES expenses(id),
+	state TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'delivered', 'failed')),
+	attempts INTEGER NOT NULL DEFAULT 0,
+	due_ns INTEGER NOT NULL DEFAULT 0,
+	failure TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS outbox_due ON outbox (due_ns, id) WHERE state = 'pending';`
+
+const reservation = 30 * time.Second
 
 // Expense is the validated form payload. Its ID is assigned by the application.
 type Expense struct {
@@ -80,22 +95,58 @@ func stage(ctx context.Context, db *sql.DB, expense Expense) error {
 	return tx.Commit()
 }
 
-// Relay submits the next open outbox entry with a stable run ID. The caller
-// schedules it periodically. A crash between submission and acknowledgement
-// leaves the same entry available on the next poll.
+// Relay attempts one due submission. Run it periodically and record errors, including
+// permanent rejections. The start callback reconciles ambiguous submissions by run ID.
 func Relay(ctx context.Context, db *sql.DB, start func(context.Context, Expense) error) (bool, error) {
+	return relay(ctx, db, start, time.Now)
+}
+
+// relay reserves work before submitting it so separate relay processes can make progress.
+func relay(ctx context.Context, db *sql.DB, start func(context.Context, Expense) error, now func() time.Time) (bool, error) {
 	var expense Expense
-	err := db.QueryRowContext(ctx, `SELECT e.id, e.amount FROM outbox o JOIN expenses e ON e.id = o.id
-		WHERE o.delivered = 0 ORDER BY o.id LIMIT 1`).Scan(&expense.ID, &expense.Amount)
+	var attempt int
+	started := now()
+	err := db.QueryRowContext(ctx, `UPDATE outbox SET attempts = attempts + 1, due_ns = ?
+		WHERE id = (SELECT id FROM outbox WHERE state = 'pending' AND due_ns <= ? ORDER BY due_ns, id LIMIT 1)
+		RETURNING id, (SELECT amount FROM expenses WHERE expenses.id = outbox.id), attempts`,
+		started.Add(reservation).UnixNano(), started.UnixNano()).Scan(&expense.ID, &expense.Amount, &attempt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	if err := start(ctx, expense); err != nil {
-		return false, err
+	submit, cancel := context.WithTimeout(ctx, reservation)
+	defer cancel()
+	startErr := start(submit, expense)
+	state, failure, due := "delivered", "", int64(0)
+	switch {
+	case startErr == nil:
+	case errors.Is(startErr, workflow.ErrCommitUnknown):
+		state, failure = "pending", "submission unconfirmed"
+	case errors.Is(startErr, workflow.ErrConflict), errors.Is(startErr, workflow.ErrPurged),
+		errors.Is(startErr, workflow.ErrInvalid), errors.Is(startErr, workflow.ErrLimit):
+		state, failure = "failed", "submission rejected"
+	default:
+		state, failure = "pending", "submission failed"
 	}
-	_, err = db.ExecContext(ctx, "UPDATE outbox SET delivered = 1 WHERE id = ?", expense.ID)
-	return err == nil, err
+	if state == "pending" {
+		due = now().Add(time.Second << min(attempt-1, 6)).UnixNano()
+	}
+	result, err := db.ExecContext(ctx, `UPDATE outbox SET state = ?, failure = ?, due_ns = ?
+		WHERE id = ? AND state = 'pending' AND attempts = ?`, state, failure, due, expense.ID, attempt)
+	if err != nil {
+		return false, errors.Join(startErr, err)
+	}
+	updated, err := result.RowsAffected()
+	if err != nil {
+		return false, errors.Join(startErr, err)
+	}
+	if updated == 0 {
+		return false, errors.Join(startErr, fmt.Errorf("outbox reservation superseded for %s: %w", expense.ID, workflow.ErrConflict))
+	}
+	if startErr != nil {
+		return false, fmt.Errorf("submit workflow %s: %w", expense.ID, startErr)
+	}
+	return true, nil
 }
