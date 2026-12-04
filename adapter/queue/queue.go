@@ -6,17 +6,23 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"time"
 
 	"github.com/goforj/queue"
 	"github.com/goforj/workflow"
 )
 
+// DefaultRedeliveryDelay is the retry window for a due run after one scheduler
+// reserves an attempt to publish its job.
+const DefaultRedeliveryDelay = 30 * time.Second
+
 // Adapter dispatches workflow advancements while the workflow store retains schedule ownership.
 type Adapter struct {
-	engine  *workflow.Engine
-	queue   *queue.Queue
-	jobType string
-	publish func(context.Context, queue.Job) error
+	engine          *workflow.Engine
+	queue           *queue.Queue
+	jobType         string
+	publish         func(context.Context, queue.Job) error
+	redeliveryDelay time.Duration
 
 	scanMu sync.Mutex
 	after  workflow.DueCursor
@@ -28,7 +34,7 @@ func New(engine *workflow.Engine, q *queue.Queue, jobType string) (*Adapter, err
 		return nil, workflow.ErrInvalid
 	}
 	return &Adapter{
-		engine: engine, queue: q, jobType: jobType,
+		engine: engine, queue: q, jobType: jobType, redeliveryDelay: DefaultRedeliveryDelay,
 		publish: func(ctx context.Context, job queue.Job) error {
 			_, err := q.WithContext(ctx).Dispatch(job)
 			return err
@@ -42,7 +48,21 @@ func (a *Adapter) WithPublisher(publish func(context.Context, queue.Job) error) 
 	if publish == nil {
 		return nil, workflow.ErrInvalid
 	}
-	return &Adapter{engine: a.engine, queue: a.queue, jobType: a.jobType, publish: publish}, nil
+	return a.scheduler(publish, a.redeliveryDelay), nil
+}
+
+// WithRedeliveryDelay returns a copy that waits delay between publication
+// attempts for an unchanged, still-due run. Use the same delay on each scheduler.
+func (a *Adapter) WithRedeliveryDelay(delay time.Duration) (*Adapter, error) {
+	if delay <= 0 {
+		return nil, workflow.ErrInvalid
+	}
+	return a.scheduler(a.publish, delay), nil
+}
+
+// scheduler copies immutable configuration and starts an independent scan.
+func (a *Adapter) scheduler(publish func(context.Context, queue.Job) error, delay time.Duration) *Adapter {
+	return &Adapter{engine: a.engine, queue: a.queue, jobType: a.jobType, publish: publish, redeliveryDelay: delay}
 }
 
 // Register binds the job handler on worker processes before they start consuming.
@@ -63,9 +83,9 @@ type advancePayload struct {
 	RunID string `json:"run_id"`
 }
 
-// DispatchDue submits one batch of due runs. With a paged store, each call
-// continues the deadline scan so an unreadable run does not block later work.
-// Call it periodically to recover from missed or duplicate deliveries.
+// DispatchDue examines up to limit due runs and submits those it reserves.
+// With a paged store, the next call continues after the current batch.
+// Call it periodically to recover from missed deliveries.
 func (a *Adapter) DispatchDue(ctx context.Context, limit int) error {
 	if limit < 1 {
 		return workflow.ErrInvalid
@@ -82,16 +102,24 @@ func (a *Adapter) DispatchDue(ctx context.Context, limit int) error {
 		if err := ctx.Err(); err != nil {
 			return errors.Join(append(dispatchErrors, err)...)
 		}
+		reserved, err := a.engine.ReserveDue(ctx, id, a.redeliveryDelay)
+		if err != nil {
+			dispatchErrors = append(dispatchErrors, fmt.Errorf("reserve workflow advance %q: %w", id, err))
+			continue
+		}
+		if !reserved {
+			continue
+		}
 		job := queue.NewJob(a.jobType).Payload(advancePayload{RunID: id})
 		if err := a.publish(ctx, job); err != nil {
-			dispatchErrors = append(dispatchErrors, fmt.Errorf("dispatch workflow advance: %w", err))
+			dispatchErrors = append(dispatchErrors, fmt.Errorf("dispatch workflow advance %q: %w", id, err))
 		}
 	}
 	return errors.Join(dispatchErrors...)
 }
 
-// due advances only the scan cursor under the lock. Publishing can block or
-// call application code, and an unsuccessful publish remains due next scan.
+// due advances only the scan cursor under the lock because publishing can block
+// or call application code.
 func (a *Adapter) due(ctx context.Context, limit int) ([]string, []workflow.DueIssue, error) {
 	a.scanMu.Lock()
 	defer a.scanMu.Unlock()

@@ -84,6 +84,26 @@ func (e *Engine) ListDue(ctx context.Context, options DueOptions) (DuePage, erro
 	return page, nil
 }
 
+// ReserveDue reserves a publication attempt for an eligible run. Other
+// schedulers can retry after the reservation expires, or after the run is
+// claimed or rescheduled. The reservation does not delay Advance.
+func (e *Engine) ReserveDue(ctx context.Context, id string, delay time.Duration) (bool, error) {
+	if !validName(id) || delay <= 0 {
+		return false, ErrInvalid
+	}
+	record, state, err := e.load(ctx, id)
+	if err != nil {
+		return false, err
+	}
+	now := e.now().UTC()
+	if record.DueAt.IsZero() || record.DueAt.After(now) || (state.DispatchUntil != nil && now.Before(*state.DispatchUntil)) {
+		return false, nil
+	}
+	until := now.Add(delay)
+	state.DispatchUntil = &until
+	return e.persist(ctx, record, state, nil)
+}
+
 // dueState keeps rows that cannot advance out of worker and scheduler batches.
 func (e *Engine) dueState(record Record, registeredOnly bool) (runState, error) {
 	state, err := decodeState(record)

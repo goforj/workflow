@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -93,7 +94,13 @@ func TestQueueRecoversSQLiteWorkflow(t *testing.T) {
 	if missedCount != 1 {
 		t.Fatalf("expected one missed publication, got %d", missedCount)
 	}
-	// Poll again to rediscover the due run, then deliver the late original job.
+	// The replacement must wait for the missed publication window to expire.
+	requireRecovery(t, worker.DispatchDue(ctx, 1))
+	if exports != 0 {
+		t.Fatalf("republished a job before the redelivery delay: %d exports", exports)
+	}
+	now = now.Add(queueadapter.DefaultRedeliveryDelay)
+	// Rediscover the due run, then deliver the late original job.
 	requireRecovery(t, worker.DispatchDue(ctx, 1))
 	_, err = transport.WithContext(ctx).Dispatch(missed)
 	requireRecovery(t, err)
@@ -121,6 +128,68 @@ func TestQueueRecoversSQLiteWorkflow(t *testing.T) {
 	requireRecovery(t, producer.Result(ctx, runID, &result))
 	if !reflect.DeepEqual(result, []string{"Priya", "Alex"}) || notices != 1 || exports != 3 {
 		t.Fatalf("result = %v, notifications = %d, export attempts = %d", result, notices, exports)
+	}
+}
+
+// TestQueueReservationsAcrossSQLiteSchedulers recovers an ambiguous publish across connections.
+func TestQueueReservationsAcrossSQLiteSchedulers(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "workflow.db")
+	now := time.Unix(100, 0).UTC()
+	config := workflow.Config{Clock: func() time.Time { return now }}
+	producerStore, err := sqlite.Open(ctx, path)
+	requireRecovery(t, err)
+	t.Cleanup(func() { requireRecovery(t, producerStore.Close()) })
+	producer, err := workflow.New(producerStore, config)
+	requireRecovery(t, err)
+	const definition = "review.v1"
+	handle := func(*workflow.Run, int) ([]string, error) { return []string{"approved"}, nil }
+	requireRecovery(t, workflow.RegisterResult(producer, definition, handle))
+	requireRecovery(t, producer.Start(ctx, "run", definition, 0))
+	const jobType = "reviews:advance"
+	_, first := startRecoveryWorker(t, path, jobType, config, definition, handle)
+	_, second := startRecoveryWorker(t, path, jobType, config, definition, handle)
+	var published atomic.Int64
+	uncertain := errors.New("Queue acknowledgement lost")
+	publish := func(context.Context, queue.Job) error {
+		published.Add(1)
+		return uncertain
+	}
+	a, err := first.WithPublisher(publish)
+	requireRecovery(t, err)
+	b, err := second.WithPublisher(publish)
+	requireRecovery(t, err)
+	start := make(chan struct{})
+	finished := make(chan error, 2)
+	for _, scheduler := range []*queueadapter.Adapter{a, b} {
+		go func() {
+			<-start
+			finished <- scheduler.DispatchDue(ctx, 1)
+		}()
+	}
+	close(start)
+	errorsSeen := []error{<-finished, <-finished}
+	for _, err := range errorsSeen {
+		if err != nil && !errors.Is(err, uncertain) {
+			t.Fatal(err)
+		}
+	}
+	if published.Load() != 1 || errors.Is(errorsSeen[0], uncertain) == errors.Is(errorsSeen[1], uncertain) {
+		t.Fatalf("concurrent publication attempts = %d with errors %v", published.Load(), errorsSeen)
+	}
+	now = now.Add(queueadapter.DefaultRedeliveryDelay - time.Nanosecond)
+	requireRecovery(t, second.DispatchDue(ctx, 1))
+	state, err := producer.Inspect(ctx, "run")
+	requireRecovery(t, err)
+	if state.Status != workflow.Pending {
+		t.Fatalf("replacement published inside reservation window: %+v", state)
+	}
+	now = now.Add(time.Nanosecond)
+	requireRecovery(t, second.DispatchDue(ctx, 1))
+	var result []string
+	requireRecovery(t, producer.Result(ctx, "run", &result))
+	if !slices.Equal(result, []string{"approved"}) {
+		t.Fatalf("result from replacement = %v, want [approved]", result)
 	}
 }
 

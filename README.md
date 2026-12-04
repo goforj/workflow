@@ -135,7 +135,7 @@ For an example that reopens a database before delivering the decision, run `go -
 | `github.com/goforj/workflow/adapter/queue` | Use GoForj Queue workers to advance embedded workflows. |
 | `github.com/goforj/workflow/driver/temporal` | Start and control native Temporal workflows. |
 
-Register the workflow definitions each worker can advance. A standalone worker can poll `ListDue` with `RegisteredOnly` and call `Advance` on each candidate. With the Queue adapter, call `Register` before starting workers and run `DispatchDue` periodically from a scheduler. The due index remains in the workflow store, so a subsequent scan can rediscover work after a missed queue delivery. Run the Queue example with `go -C examples run ./queue`. [Queue worker example](examples/queue/main.go)
+Register the workflow definitions each worker can advance. A standalone worker can poll `ListDue` with `RegisteredOnly` and call `Advance` on each candidate. With the Queue adapter, call `Register` before starting workers and run `DispatchDue` periodically from a scheduler. Schedulers sharing the workflow store reserve one publication attempt per due run for 30 seconds by default. After that window, a subsequent scan can rediscover a missed delivery. Run the Queue example with `go -C examples run ./queue`. [Queue worker example](examples/queue/main.go)
 
 ## Temporal
 

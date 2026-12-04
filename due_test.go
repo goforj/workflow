@@ -94,6 +94,56 @@ func TestListDueValidatesInputs(t *testing.T) {
 	}
 }
 
+// TestReserveDue separates the publication window from the worker claim.
+func TestReserveDue(t *testing.T) {
+	ctx := t.Context()
+	store := NewMemoryStore()
+	engine, now := testEngine(t, store)
+	check(t, Register(engine, "review", func(run *Run, _ int) error {
+		return run.Sleep("review window", time.Second)
+	}), nil)
+	const delay = time.Minute
+	_, err := engine.ReserveDue(ctx, "", delay)
+	check(t, err, ErrInvalid)
+	_, err = engine.ReserveDue(ctx, "run", 0)
+	check(t, err, ErrInvalid)
+	_, err = engine.ReserveDue(ctx, "missing", delay)
+	check(t, err, ErrNotFound)
+	check(t, engine.Start(ctx, "run", "review", 0), nil)
+	dueAt := engine.now()
+	reserve := func(want bool) {
+		t.Helper()
+		reserved, err := engine.ReserveDue(ctx, "run", delay)
+		check(t, err, nil)
+		if reserved != want {
+			t.Fatalf("reserved = %t at %s, want %t", reserved, engine.now(), want)
+		}
+	}
+	reserve(true)
+	check(t, engine.Signal(ctx, "run", "unrelated", 42), nil)
+	stored, state, err := engine.load(ctx, "run")
+	check(t, err, nil)
+	if !stored.DueAt.Equal(dueAt) || state.Version != stateVersion || state.Claim != 0 {
+		t.Fatalf("reservation changed eligibility, format, or claim: %+v, %+v", stored, state)
+	}
+	now.Add(int64(delay - time.Nanosecond))
+	reserve(false)
+	now.Add(1)
+	reserve(true)
+	check(t, engine.Advance(ctx, "run"), nil)
+	assertStatus(t, engine, "run", Waiting)
+	reserve(false)
+	now.Add(int64(time.Second))
+	reserve(true)
+	check(t, engine.Cancel(ctx, "run"), nil)
+	reserve(false)
+	_, state, err = engine.load(ctx, "run")
+	check(t, err, nil)
+	if state.DispatchUntil != nil {
+		t.Fatal("canceled run kept its publication window")
+	}
+}
+
 // TestMemoryScanDueHonorsCancellation checks visitor errors and record ownership.
 func TestMemoryScanDueHonorsCancellation(t *testing.T) {
 	ctx := t.Context()

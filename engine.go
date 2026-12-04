@@ -99,18 +99,19 @@ type Engine struct {
 type definition func(*Run, json.RawMessage) (json.RawMessage, error)
 
 type runState struct {
-	Version    int                     `json:"version"`
-	Definition string                  `json:"definition"`
-	Input      json.RawMessage         `json:"input"`
-	Status     Status                  `json:"status"`
-	Claim      int64                   `json:"claim,omitempty"`
-	Wait       suspension              `json:"wait"`
-	Failure    string                  `json:"failure,omitempty"`
-	Result     json.RawMessage         `json:"result,omitempty"`
-	Purged     bool                    `json:"purged,omitempty"`
-	History    map[string]historyEntry `json:"history,omitempty"`
-	Signals    map[string]signal       `json:"signals,omitempty"`
-	Inboxes    map[string]inboxState   `json:"inboxes,omitempty"`
+	Version       int                     `json:"version"`
+	Definition    string                  `json:"definition"`
+	Input         json.RawMessage         `json:"input"`
+	Status        Status                  `json:"status"`
+	Claim         int64                   `json:"claim,omitempty"`
+	Wait          suspension              `json:"wait"`
+	Failure       string                  `json:"failure,omitempty"`
+	Result        json.RawMessage         `json:"result,omitempty"`
+	Purged        bool                    `json:"purged,omitempty"`
+	History       map[string]historyEntry `json:"history,omitempty"`
+	Signals       map[string]signal       `json:"signals,omitempty"`
+	Inboxes       map[string]inboxState   `json:"inboxes,omitempty"`
+	DispatchUntil *time.Time              `json:"dispatch_until,omitempty"`
 }
 
 type signal struct {
@@ -339,6 +340,7 @@ func (e *Engine) Advance(ctx context.Context, id string) error {
 	state.Status = Running
 	state.Claim = record.Revision + 1
 	state.Wait = suspension{}
+	state.DispatchUntil = nil
 	ok, err := e.persist(ctx, record, state, nil)
 	if err != nil || !ok {
 		return err
@@ -477,12 +479,15 @@ func (e *Engine) change(ctx context.Context, id string, mutate func(*Record, *ru
 		if err != nil {
 			return err
 		}
-		previous, wasPurged := state.Status, state.Purged
+		previous, wasPurged, dueAt := state.Status, state.Purged, record.DueAt
 		changed, err := mutate(&record, &state)
 		if err != nil || !changed {
 			return err
 		}
 		transition := previous != state.Status || wasPurged != state.Purged
+		if transition || !dueAt.Equal(record.DueAt) {
+			state.DispatchUntil = nil
+		}
 		var finishedAt *time.Time
 		if transition && (terminal(previous) || terminal(state.Status)) {
 			at := time.Time{}

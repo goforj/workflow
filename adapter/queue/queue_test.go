@@ -2,7 +2,9 @@ package queueadapter
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -236,6 +238,85 @@ func TestDispatchDueLargeBatch(t *testing.T) {
 	if publishes != 201 {
 		t.Fatalf("published %d runs, want 201", publishes)
 	}
+}
+
+// TestDispatchDueBacklog reaches every batch without republishing unconsumed jobs.
+func TestDispatchDueBacklog(t *testing.T) {
+	ctx := t.Context()
+	now := time.Unix(100, 0).UTC()
+	engine, err := workflow.New(workflow.NewMemoryStore(), workflow.Config{Clock: func() time.Time { return now }})
+	require(t, err, nil)
+	require(t, workflow.Register(engine, "review", func(*workflow.Run, int) error { return nil }), nil)
+	for _, id := range []string{"a", "b", "c"} {
+		require(t, engine.Start(ctx, id, "review", 0), nil)
+	}
+	transport, err := queue.NewSync()
+	require(t, err, nil)
+	t.Cleanup(func() { require(t, transport.Shutdown(context.WithoutCancel(ctx)), nil) })
+	adapter, err := New(engine, transport, "review:advance")
+	require(t, err, nil)
+	_, err = adapter.WithRedeliveryDelay(0)
+	require(t, err, workflow.ErrInvalid)
+	const delay = time.Second
+	adapter, err = adapter.WithRedeliveryDelay(delay)
+	require(t, err, nil)
+	var published []string
+	adapter, err = adapter.WithPublisher(func(_ context.Context, job queue.Job) error {
+		var payload advancePayload
+		if err := json.Unmarshal(job.PayloadBytes(), &payload); err != nil {
+			return err
+		}
+		published = append(published, payload.RunID)
+		return nil
+	})
+	require(t, err, nil)
+	for range 9 {
+		require(t, adapter.DispatchDue(ctx, 1), nil)
+	}
+	if !slices.Equal(published, []string{"a", "b", "c"}) {
+		t.Fatalf("publications before consuming work = %v", published)
+	}
+	now = now.Add(delay)
+	require(t, adapter.DispatchDue(ctx, 1), nil)
+	if !slices.Equal(published, []string{"a", "b", "c", "a"}) {
+		t.Fatalf("publications after redelivery delay = %v", published)
+	}
+}
+
+type failingReservationStore struct {
+	*workflow.MemoryStore
+	err error
+}
+
+// Update simulates a lost acknowledgement after the reservation is committed.
+func (s failingReservationStore) Update(ctx context.Context, record workflow.Record) (bool, error) {
+	if _, err := s.MemoryStore.Update(ctx, record); err != nil {
+		return false, err
+	}
+	return false, s.err
+}
+
+// TestDispatchDueReservationError never publishes unless the store acknowledges ownership.
+func TestDispatchDueReservationError(t *testing.T) {
+	ctx := t.Context()
+	want := errors.New("reservation acknowledgement lost")
+	store := workflow.NewMemoryStore()
+	engine, err := workflow.New(failingReservationStore{MemoryStore: store, err: want}, workflow.Config{})
+	require(t, err, nil)
+	require(t, workflow.Register(engine, "review", func(*workflow.Run, int) error { return nil }), nil)
+	require(t, engine.Start(ctx, "run", "review", 0), nil)
+	transport, err := queue.NewSync()
+	require(t, err, nil)
+	t.Cleanup(func() { require(t, transport.Shutdown(context.WithoutCancel(ctx)), nil) })
+	adapter, err := New(engine, transport, "review:advance")
+	require(t, err, nil)
+	adapter, err = adapter.WithPublisher(func(context.Context, queue.Job) error {
+		t.Fatal("published after uncertain reservation")
+		return nil
+	})
+	require(t, err, nil)
+	require(t, adapter.DispatchDue(ctx, 1), want)
+	require(t, adapter.DispatchDue(ctx, 1), nil)
 }
 
 type failingDueScanner struct {
