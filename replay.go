@@ -12,9 +12,10 @@ const maxClaimLosses = 3
 // ErrReplay identifies a definition incompatible with saved workflow operations.
 var ErrReplay = errors.New("workflow: checkpoint replay mismatch")
 
-// CheckReplay walks the saved operations with this worker's registered definition.
-// It stops before the first unresolved operation and never invokes a step callback
-// or writes to the store. Workflow code outside steps must be deterministic.
+// CheckReplay checks saved operations and ready messages from a single snapshot.
+// It stops when the workflow needs an unresolved step, a future deadline, or a
+// message that has not arrived. It never calls a step callback or writes to the
+// store. Workflow code outside steps must be deterministic.
 func (e *Engine) CheckReplay(ctx context.Context, id string) error {
 	_, state, err := e.load(ctx, id)
 	if err != nil {
@@ -27,7 +28,8 @@ func (e *Engine) CheckReplay(ctx context.Context, id string) error {
 	if handle == nil {
 		return ErrDefinition
 	}
-	run := &Run{engine: e, ctx: ctx, id: id, initial: state, checking: true, used: make(map[string]struct{})}
+	run := &Run{engine: e, ctx: ctx, id: id, initial: state, checking: true,
+		checkAt: e.now().UTC(), used: make(map[string]struct{})}
 	_, failure, _ := invoke(handle, run, state.Input)
 	if err := run.checkReplayEnd(); err != nil {
 		return err

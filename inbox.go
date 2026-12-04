@@ -144,7 +144,18 @@ func (r *Run) readInbox(inbox, checkpoint string, timeout time.Duration) (inboxM
 		return queue.Messages[entry.Position-1], nil
 	}
 	if r.checking {
-		r.park = suspension{Name: checkpoint}
+		deadline := checkpointDeadline(entry, timeout, r.checkAt)
+		if inboxHasMessage(queue, deadline) {
+			message := queue.Messages[queue.Read]
+			// Subsequent reads in this preview must use the simulated position.
+			queue.Read++
+			r.initial.Inboxes[inbox] = queue
+			return message, nil
+		}
+		if deadlineElapsed(deadline, r.checkAt) {
+			return inboxMessage{}, nil
+		}
+		r.park = suspension{Name: checkpoint, Inbox: inbox, Deadline: deadline}
 		return inboxMessage{}, errSuspended
 	}
 	var message inboxMessage
@@ -155,17 +166,15 @@ func (r *Run) readInbox(inbox, checkpoint string, timeout time.Duration) (inboxM
 		next = current.History[checkpoint]
 		now := r.engine.now().UTC()
 		if next.Kind == "" {
+			next.Deadline = checkpointDeadline(next, timeout, now)
 			next.Kind, next.Inbox = "inbox", inbox
-			if timeout > 0 {
-				next.Deadline = now.Add(timeout)
-			}
 		}
 		if inboxHasMessage(queue, next.Deadline) {
 			message = queue.Messages[queue.Read]
 			queue.Read++
 			next.Position, next.Resolved = queue.Read, true
 			current.Inboxes[inbox] = queue
-		} else if !next.Deadline.IsZero() && !now.Before(next.Deadline) {
+		} else if deadlineElapsed(next.Deadline, now) {
 			next.Resolved = true
 		}
 		saveOperation(current, checkpoint, next)

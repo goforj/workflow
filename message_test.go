@@ -1,6 +1,8 @@
 package workflow
 
 import (
+	"context"
+	"encoding/json"
 	"strconv"
 	"testing"
 )
@@ -33,6 +35,80 @@ func TestRegisterMessages(t *testing.T) {
 	check(t, reviews.Send(ctx, e, "run", "manager", "approved"), nil)
 	check(t, reviews.Send(ctx, e, "run", "manager", "approved"), nil)
 	check(t, oldReviews.Send(ctx, e, "run", "manager", 1), ErrConflict)
+}
+
+type nullableDecision struct{ null bool }
+
+// UnmarshalJSON handles null explicitly for a type with application-specific semantics.
+func (decision *nullableDecision) UnmarshalJSON(raw []byte) error {
+	if string(raw) == "null" {
+		decision.null = true
+		return nil
+	}
+	var value bool
+	return json.Unmarshal(raw, &value)
+}
+
+// TestRegisterMessagesNull verifies that a missing value cannot become a zero-valued decision.
+func TestRegisterMessagesNull(t *testing.T) {
+	ctx := t.Context()
+	store := NewMemoryStore()
+	engine, _ := testEngine(t, store)
+	const approval = Definition[string, bool]("approval.v1")
+	const decision = Signal[bool]("decision")
+	const reviews = Inbox[bool]("reviews")
+	const optional = Signal[*bool]("optional")
+	const metadata = Inbox[map[string]string]("metadata")
+	const custom = Signal[nullableDecision]("custom")
+	_, err := approval.Start(ctx, engine, "run", "expense")
+	check(t, err, nil)
+	check(t, engine.RegisterMessages(string(approval), decision.Schema(), reviews.Schema(),
+		optional.Schema(), metadata.Schema(), custom.Schema()), nil)
+
+	before, err := store.Load(ctx, "run")
+	check(t, err, nil)
+	check(t, engine.Signal(ctx, "run", string(decision), nil), ErrInvalid)
+	check(t, engine.SendMessage(ctx, "run", string(reviews), "review-1", nil), ErrInvalid)
+	after, err := store.Load(ctx, "run")
+	check(t, err, nil)
+	if after.Revision != before.Revision {
+		t.Fatalf("rejected messages changed revision %d to %d", before.Revision, after.Revision)
+	}
+	check(t, decision.Send(ctx, engine, "run", false), nil)
+	check(t, reviews.Send(ctx, engine, "run", "review-1", false), nil)
+	check(t, optional.Send(ctx, engine, "run", nil), nil)
+	check(t, metadata.Send(ctx, engine, "run", "meta-1", nil), nil)
+	check(t, engine.Signal(ctx, "run", string(custom), nil), nil)
+	check(t, approval.Register(engine, func(run *Run, _ string) (bool, error) {
+		vote, err := decision.Await(run)
+		if err != nil {
+			return false, err
+		}
+		return vote, run.Do("confirm decision", func(context.Context) error { return nil })
+	}), nil)
+	check(t, engine.Advance(ctx, "run"), nil)
+	approved, err := approval.Result(ctx, engine, "run")
+	check(t, err, nil)
+	if approved {
+		t.Fatal("explicit false became true")
+	}
+}
+
+// TestRegisterMessagesReconcilesPreviouslyAcceptedNull preserves retries for existing records.
+func TestRegisterMessagesReconcilesPreviouslyAcceptedNull(t *testing.T) {
+	ctx := t.Context()
+	engine, _ := testEngine(t, NewMemoryStore())
+	const approval = Definition[string, bool]("approval.v1")
+	const decision = Signal[bool]("decision")
+	const reviews = Inbox[bool]("reviews")
+	_, err := approval.Start(ctx, engine, "run", "expense")
+	check(t, err, nil)
+	check(t, engine.Signal(ctx, "run", string(decision), nil), nil)
+	check(t, engine.SendMessage(ctx, "run", string(reviews), "review-1", nil), nil)
+	check(t, engine.RegisterMessages(string(approval), decision.Schema(), reviews.Schema()), nil)
+	check(t, engine.Signal(ctx, "run", string(decision), nil), nil)
+	check(t, engine.SendMessage(ctx, "run", string(reviews), "review-1", nil), nil)
+	check(t, engine.SendMessage(ctx, "run", string(reviews), "review-2", nil), ErrInvalid)
 }
 
 // TestInspectIncompatibleMessages preserves the delivery and identifies it without exposing values.

@@ -21,6 +21,7 @@ type MessageSchema struct {
 // Register every accepted signal and inbox before serving requests. Engines with
 // no schemas for a definition accept messages under its existing contract.
 // Producers can register schemas without registering a workflow handler.
+// New null deliveries require a nullable type or an explicit JSON decoder.
 func (e *Engine) RegisterMessages(definition string, schemas ...MessageSchema) error {
 	if !validName(definition) || len(schemas) == 0 {
 		return ErrInvalid
@@ -60,10 +61,23 @@ func (e *Engine) validateMessage(definition string, kind CheckpointKind, name st
 	if schema.payload == nil {
 		return fmt.Errorf("%w: unregistered %s %q", ErrInvalid, kind, name)
 	}
-	if err := json.Unmarshal(raw, reflect.New(schema.payload).Interface()); err != nil {
+	value := reflect.New(schema.payload).Interface()
+	if (string(raw) == "null" && !messageAllowsNull(schema.payload, value)) || json.Unmarshal(raw, value) != nil {
 		return fmt.Errorf("%w: incompatible payload for %s %q", ErrInvalid, kind, name)
 	}
 	return nil
+}
+
+// messageAllowsNull preserves intentional null values without letting plain
+// scalar or struct destinations silently keep their zero value.
+func messageAllowsNull(payload reflect.Type, value any) bool {
+	switch payload.Kind() {
+	case reflect.Pointer, reflect.Map, reflect.Slice, reflect.Interface:
+		return true
+	default:
+		_, explicit := value.(json.Unmarshaler)
+		return explicit
+	}
 }
 
 // MessageFailure identifies an incompatible saved message without exposing its payload.

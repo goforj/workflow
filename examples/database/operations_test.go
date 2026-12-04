@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -11,6 +12,67 @@ import (
 
 	"github.com/goforj/workflow"
 )
+
+// TestDatabaseCheckReplayBufferedMessages verifies read-only rollout checks across separate connections.
+func TestDatabaseCheckReplayBufferedMessages(t *testing.T) {
+	for _, driver := range databases {
+		t.Run(driver, func(t *testing.T) {
+			ctx := t.Context()
+			db := testDatabase(t, driver)
+			writer, closeWriter, err := db.open(ctx, true)
+			require(t, err, nil)
+			t.Cleanup(func() { require(t, closeWriter(), nil) })
+			reader, closeReader, err := db.open(ctx, false)
+			require(t, err, nil)
+			t.Cleanup(func() { require(t, closeReader(), nil) })
+			original, err := workflow.New(writer, workflow.Config{})
+			require(t, err, nil)
+			candidate, err := workflow.New(reader, workflow.Config{})
+			require(t, err, nil)
+
+			const approval = workflow.Definition[string, bool]("rollout.approval.v1")
+			const decision = workflow.Signal[bool]("decision.v1")
+			const reviews = workflow.Inbox[string]("reviews.v1")
+			require(t, original.RegisterMessages(string(approval), decision.Schema(), reviews.Schema()), nil)
+			require(t, approval.Register(original, func(run *workflow.Run, _ string) (bool, error) {
+				approved, err := decision.Await(run)
+				if err != nil {
+					return false, err
+				}
+				_, err = reviews.Next(run, "review")
+				return approved, err
+			}), nil)
+			require(t, approval.Register(candidate, func(run *workflow.Run, _ string) (bool, error) {
+				if _, err := decision.Await(run); err != nil {
+					return false, err
+				}
+				const updated = workflow.Inbox[bool]("reviews.v1")
+				return updated.Next(run, "review")
+			}), nil)
+			const id = "review-rollout"
+			_, err = approval.Start(ctx, original, id, "EXP-42")
+			require(t, err, nil)
+			require(t, original.Advance(ctx, id), nil)
+			require(t, original.Signal(ctx, id, string(decision), nil), workflow.ErrInvalid)
+			require(t, decision.Send(ctx, original, id, false), nil)
+			require(t, reviews.Send(ctx, original, id, "review-1", "sent by the old producer"), nil)
+			before, err := writer.Load(ctx, id)
+			require(t, err, nil)
+			require(t, candidate.CheckReplay(ctx, id), workflow.ErrReplay)
+			after, err := writer.Load(ctx, id)
+			require(t, err, nil)
+			if before.Revision != after.Revision || !bytes.Equal(before.State, after.State) {
+				t.Fatalf("preflight changed revision %d to %d", before.Revision, after.Revision)
+			}
+			require(t, original.Advance(ctx, id), nil)
+			approved, err := approval.Result(ctx, original, id)
+			require(t, err, nil)
+			if approved {
+				t.Fatal("explicit false became true")
+			}
+		})
+	}
+}
 
 // TestDatabaseRetryPreservesHandledFailure verifies guarded recovery across independent connections.
 func TestDatabaseRetryPreservesHandledFailure(t *testing.T) {

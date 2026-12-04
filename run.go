@@ -20,6 +20,7 @@ type Run struct {
 	park       suspension
 	storeErr   error
 	checking   bool
+	checkAt    time.Time
 	replayed   int
 	replayErr  error
 	badMessage *MessageFailure
@@ -183,31 +184,28 @@ func (r *Run) wait(name string, duration time.Duration, kind string) (json.RawMe
 	if entry.Resolved {
 		return entry.Value, nil
 	}
+	park := suspension{Name: name, Signal: kind == "signal"}
 	if r.checking {
-		r.park = suspension{Name: name}
+		park.Deadline = checkpointDeadline(entry, duration, r.checkAt)
+		if value, resolved := waitValue(state, park, r.checkAt); resolved {
+			return value, nil
+		}
+		r.park = park
 		return nil, errSuspended
 	}
-	var park suspension
 	var result historyEntry
 	err = r.save(func(_ *Record, current *runState) {
 		result = current.History[name]
 		now := r.engine.now().UTC()
+		park.Deadline = checkpointDeadline(result, duration, now)
 		if result.Kind == "" {
 			result.Kind = kind
+			result.Deadline = park.Deadline
 			if duration == 0 {
 				current.Version = max(current.Version, extendedStateVersion)
-			} else {
-				result.Deadline = now.Add(duration)
 			}
 		}
-		park = suspension{Name: name, Deadline: result.Deadline, Signal: kind == "signal"}
-		value, ready := signalValue(*current, park)
-		if ready || (!result.Deadline.IsZero() && !result.Deadline.After(now)) {
-			result.Resolved = true
-			if ready {
-				result.Value = value
-			}
-		}
+		result.Value, result.Resolved = waitValue(*current, park, now)
 		saveOperation(current, name, result)
 	})
 	if err != nil {
@@ -219,6 +217,27 @@ func (r *Run) wait(name string, duration time.Duration, kind string) (json.RawMe
 	}
 	r.park = park
 	return nil, errSuspended
+}
+
+// checkpointDeadline keeps the saved boundary when revisiting a wait.
+func checkpointDeadline(entry historyEntry, duration time.Duration, now time.Time) time.Time {
+	if entry.Kind == "" && duration > 0 {
+		return now.Add(duration)
+	}
+	return entry.Deadline
+}
+
+// deadlineElapsed treats a zero deadline as an indefinite wait.
+func deadlineElapsed(deadline, now time.Time) bool {
+	return !deadline.IsZero() && !deadline.After(now)
+}
+
+// waitValue uses the same message and timeout rules in preflight and live work.
+func waitValue(state runState, park suspension, now time.Time) (json.RawMessage, bool) {
+	if value, ready := signalValue(state, park); ready {
+		return value, true
+	}
+	return nil, deadlineElapsed(park.Deadline, now)
 }
 
 // operation reserves a name for this advance and verifies the replay accepts

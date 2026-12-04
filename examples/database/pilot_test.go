@@ -83,11 +83,11 @@ func TestPostgresApprovalPilot(t *testing.T) {
 		}
 		return actions.run(run, id)
 	}), nil)
+	sendPilotReviews(t, ctx, replacementProducer, pilotWaitingID)
 	require(t, replacement.CheckReplay(ctx, pilotWaitingID), nil)
 	_, err = nextApproval.Start(ctx, replacementProducer, pilotNewID, pilotNewID)
 	require(t, err, nil)
 	sendPilotReviews(t, ctx, replacementProducer, pilotNewID)
-	sendPilotReviews(t, ctx, replacementProducer, pilotWaitingID)
 	startPilotWorker(t, ctx, replacement, 4, func(event workflow.WorkerEvent) {
 		if event.Err != nil && !errors.Is(event.Err, context.Canceled) {
 			t.Errorf("replacement %s %s: %v", event.Operation, event.RunID, event.Err)

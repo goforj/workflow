@@ -1,11 +1,160 @@
 package workflow
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"testing"
 	"time"
 )
+
+// TestCheckReplayBufferedSignal checks which delivery a live advance would select.
+func TestCheckReplayBufferedSignal(t *testing.T) {
+	for _, fixture := range []struct {
+		name    string
+		timeout time.Duration
+		arrival time.Duration
+		pending bool
+		want    error
+	}{
+		{name: "pending early delivery", timeout: time.Hour, pending: true, want: ErrReplay},
+		{name: "parked indefinitely", want: ErrReplay},
+		{name: "valid before saved deadline", timeout: time.Hour, arrival: time.Hour - time.Nanosecond, want: ErrReplay},
+		{name: "excluded at saved deadline", timeout: time.Hour, arrival: time.Hour},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			ctx := t.Context()
+			store := NewMemoryStore()
+			original, now := testEngine(t, store)
+			candidate, err := New(store, Config{Clock: original.now})
+			check(t, err, nil)
+			const approval = Definition[string, int]("approval.v1")
+			check(t, approval.Register(original, func(run *Run, _ string) (int, error) {
+				_, _, err := waitForSignal[string](run, "decision", fixture.timeout)
+				return 0, err
+			}), nil)
+			effects := 0
+			check(t, approval.Register(candidate, func(run *Run, _ string) (int, error) {
+				_, _, err := waitForSignal[int](run, "decision", fixture.timeout)
+				if err != nil {
+					return 0, err
+				}
+				return 0, run.Do("export", func(context.Context) error {
+					effects++
+					return nil
+				})
+			}), nil)
+			_, err = approval.Start(ctx, original, "run", "expense")
+			check(t, err, nil)
+			if !fixture.pending {
+				check(t, original.Advance(ctx, "run"), nil)
+				assertStatus(t, original, "run", Waiting)
+			}
+			now.Add(int64(fixture.arrival))
+			check(t, original.Signal(ctx, "run", "decision", "approved"), nil)
+			before, err := store.Load(ctx, "run")
+			check(t, err, nil)
+			check(t, candidate.CheckReplay(ctx, "run"), fixture.want)
+			after, err := store.Load(ctx, "run")
+			check(t, err, nil)
+			if effects != 0 || before.Revision != after.Revision || !bytes.Equal(before.State, after.State) {
+				t.Fatal("preflight changed the run or performed an effect")
+			}
+		})
+	}
+}
+
+// TestCheckReplayBufferedInbox verifies that preview reads use the stored position.
+func TestCheckReplayBufferedInbox(t *testing.T) {
+	for _, parkFirst := range []bool{false, true} {
+		t.Run(fmt.Sprintf("saved_first_read=%t", parkFirst), func(t *testing.T) {
+			ctx := t.Context()
+			store := NewMemoryStore()
+			original, _ := testEngine(t, store)
+			candidate, err := New(store, Config{Clock: original.now})
+			check(t, err, nil)
+			const approval = Definition[string, int]("approval.v1")
+			const reviews = Inbox[string]("reviews")
+			check(t, approval.Register(original, func(run *Run, _ string) (int, error) {
+				if _, err := reviews.Next(run, "first review"); err != nil {
+					return 0, err
+				}
+				_, err := reviews.Next(run, "second review")
+				return 0, err
+			}), nil)
+			var first string
+			check(t, approval.Register(candidate, func(run *Run, _ string) (int, error) {
+				value, err := reviews.Next(run, "first review")
+				if err != nil {
+					return 0, err
+				}
+				first = value
+				const updated = Inbox[int]("reviews")
+				return updated.Next(run, "second review")
+			}), nil)
+			_, err = approval.Start(ctx, original, "run", "expense")
+			check(t, err, nil)
+			check(t, reviews.Send(ctx, original, "run", "one", "first decision"), nil)
+			if parkFirst {
+				check(t, original.Advance(ctx, "run"), nil)
+				assertStatus(t, original, "run", Waiting)
+			}
+			check(t, reviews.Send(ctx, original, "run", "two", "second decision"), nil)
+			before, err := store.Load(ctx, "run")
+			check(t, err, nil)
+			check(t, candidate.CheckReplay(ctx, "run"), ErrReplay)
+			after, err := store.Load(ctx, "run")
+			check(t, err, nil)
+			if first != "first decision" || before.Revision != after.Revision || !bytes.Equal(before.State, after.State) {
+				t.Fatalf("unexpected preview, first = %q, revision = %d (was %d)", first, after.Revision, before.Revision)
+			}
+		})
+	}
+}
+
+// TestCheckReplayKeepsLateInboxMessage verifies that a timeout leaves the next read available.
+func TestCheckReplayKeepsLateInboxMessage(t *testing.T) {
+	ctx := t.Context()
+	store := NewMemoryStore()
+	original, now := testEngine(t, store)
+	candidate, err := New(store, Config{Clock: original.now})
+	check(t, err, nil)
+	const approval = Definition[string, string]("approval.v1")
+	const reviews = Inbox[string]("reviews")
+	check(t, approval.Register(original, func(run *Run, _ string) (string, error) {
+		value, _, err := reviews.NextWithin(run, "early review", time.Hour)
+		return value, err
+	}), nil)
+	var received string
+	check(t, approval.Register(candidate, func(run *Run, _ string) (string, error) {
+		const early = Inbox[int]("reviews")
+		_, ready, err := early.NextWithin(run, "early review", time.Hour)
+		if err != nil || ready {
+			return "", err
+		}
+		received, err = reviews.Next(run, "late review")
+		return received, err
+	}), nil)
+	_, err = approval.Start(ctx, original, "run", "expense")
+	check(t, err, nil)
+	check(t, original.Advance(ctx, "run"), nil)
+	assertStatus(t, original, "run", Waiting)
+	now.Add(int64(time.Hour - time.Nanosecond))
+	check(t, candidate.CheckReplay(ctx, "run"), nil)
+	if received != "" {
+		t.Fatalf("preflight crossed a pending deadline: %q", received)
+	}
+	now.Add(1)
+	check(t, reviews.Send(ctx, original, "run", "late", "decision"), nil)
+	before, err := store.Load(ctx, "run")
+	check(t, err, nil)
+	check(t, candidate.CheckReplay(ctx, "run"), nil)
+	after, err := store.Load(ctx, "run")
+	check(t, err, nil)
+	if received != "decision" || before.Revision != after.Revision || !bytes.Equal(before.State, after.State) {
+		t.Fatalf("late delivery preview = %q, revision = %d (was %d)", received, after.Revision, before.Revision)
+	}
+}
 
 type countingReplayStore struct {
 	Store
