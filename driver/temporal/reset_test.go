@@ -126,6 +126,46 @@ func TestResetReadsCurrentRunAfterAcquiringOwnership(t *testing.T) {
 	})
 }
 
+// TestResetKeepsOwnershipThroughMutation exercises a writer arriving after preflight.
+func TestResetKeepsOwnershipThroughMutation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ref, options := resetFixture()
+		owner := make(chan struct{}, 1)
+		eligible := make(chan struct{})
+		replaced := make(chan struct{})
+		go func() {
+			<-eligible
+			owner <- struct{}{}
+			defer func() { <-owner }()
+			close(replaced)
+		}()
+		c := bindClient(t, resetSDK{
+			service: describeService{describe: func(context.Context, *workflowservice.DescribeWorkflowExecutionRequest) (*workflowservice.DescribeWorkflowExecutionResponse, error) {
+				close(eligible)
+				return failedRun(ref), nil
+			}},
+			reset: func(context.Context, *workflowservice.ResetWorkflowExecutionRequest) (*workflowservice.ResetWorkflowExecutionResponse, error) {
+				synctest.Wait()
+				select {
+				case <-replaced:
+					t.Error("another writer replaced the current run between preflight and reset")
+				default:
+				}
+				return &workflowservice.ResetWorkflowExecutionResponse{RunId: "reset-run"}, nil
+			},
+		})
+		coordinated, err := c.WithResetCoordinator(func(ctx context.Context, _, _ string, reset func(context.Context) (ExecutionRef, error)) (ExecutionRef, error) {
+			owner <- struct{}{}
+			defer func() { <-owner }()
+			return reset(ctx)
+		})
+		requireError(t, err, nil)
+		_, err = coordinated.ResetFailedExecution(t.Context(), ref, options)
+		requireError(t, err, nil)
+		<-replaced
+	})
+}
+
 // TestResetFailedExecutionTargetsSelectedBoundary verifies a new native run
 // uses the selected boundary, namespace, deduplication ID, and audit reason.
 func TestResetFailedExecutionTargetsSelectedBoundary(t *testing.T) {
