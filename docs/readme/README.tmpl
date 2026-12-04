@@ -4,7 +4,7 @@
 
 # Workflow
 
-Write long-running business processes as Go functions. Workflow saves named step results, wakes runs for timers and signals, and resumes them across worker restarts.
+Write durable, long-running workflows as Go functions. Workflow saves named step results, wakes runs for timers and signals, and resumes them across worker restarts.
 
 <p align="center"><a href="LICENSE"><img src="docs/assets/license.svg" alt="MIT license"></a> <img src="docs/assets/status.svg" alt="Unreleased"> <img src="docs/assets/go-version.svg" alt="Go 1.26 or newer"></p>
 
