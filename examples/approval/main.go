@@ -7,13 +7,14 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/goforj/workflow"
 	"github.com/goforj/workflow/driver/sqlite"
 )
 
 const approval = workflow.Definition[string, string]("expense-approval.v1")
-const decision = workflow.Signal[string]("decision")
+const decision = workflow.Signal[string]("decision.v1")
 
 // main runs an approval against a disposable SQLite database.
 func main() {
@@ -36,7 +37,7 @@ func example(ctx context.Context) error {
 		if _, err := approval.Start(ctx, engine, runID, "EXP-42"); err != nil {
 			return err
 		}
-		return engine.Advance(ctx, runID)
+		return runUntil(ctx, engine, runID, workflow.Waiting)
 	}); err != nil {
 		return err
 	}
@@ -48,7 +49,7 @@ func example(ctx context.Context) error {
 		if err := decision.Send(ctx, engine, runID, "approved"); err != nil {
 			return err
 		}
-		if err := engine.Advance(ctx, runID); err != nil {
+		if err := runUntil(ctx, engine, runID, workflow.Completed); err != nil {
 			return err
 		}
 		result, err := approval.Result(ctx, engine, runID)
@@ -74,14 +75,42 @@ func approveExpense(run *workflow.Run, expenseID string) (string, error) {
 	}
 	// end approval-request
 
+	// begin signal-await
 	status, err := decision.Await(run)
 	if err != nil {
 		return "", err
 	}
 	return fmt.Sprintf("%s: %s", expenseID, status), nil
+	// end signal-await
 }
 
-// withApprovalEngine closes the store before returning from each worker pass.
+// runUntil stops the worker once the demo reaches the expected committed status.
+func runUntil(ctx context.Context, engine *workflow.Engine, id string, status workflow.Status) error {
+	work, stop := context.WithTimeout(ctx, 10*time.Second)
+	defer stop()
+	engine.SetObserver(func(_ context.Context, event workflow.Event) {
+		if event.Run.ID == id && (event.Run.Status == status || event.Run.Status == workflow.Failed) {
+			stop()
+		}
+	})
+	worker, err := workflow.NewWorker(engine, workflow.WorkerConfig{})
+	if err != nil {
+		return err
+	}
+	if err := worker.Run(work); err != nil {
+		return err
+	}
+	run, err := engine.Inspect(ctx, id)
+	if err != nil {
+		return err
+	}
+	if run.Status != status {
+		return fmt.Errorf("approval reached %s, expected %s", run.Status, status)
+	}
+	return nil
+}
+
+// withApprovalEngine closes the store after each worker stops.
 func withApprovalEngine(ctx context.Context, path string, work func(*workflow.Engine) error) (err error) {
 	store, err := sqlite.Open(ctx, path)
 	if err != nil {
@@ -95,6 +124,11 @@ func withApprovalEngine(ctx context.Context, path string, work func(*workflow.En
 	if err := approval.Register(engine, approveExpense); err != nil {
 		return err
 	}
+	// begin register-approval-messages
+	if err := engine.RegisterMessages(string(approval), decision.Schema()); err != nil {
+		return err
+	}
+	// end register-approval-messages
 	return work(engine)
 }
 

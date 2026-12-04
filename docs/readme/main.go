@@ -135,10 +135,13 @@ func snippets(program []byte) (map[string]string, error) {
 
 // calls verifies the advertised symbol appears as a call in the extracted example.
 func calls(source, symbol string) bool {
-	wrapped := "package example\nfunc example() {\n" + source + "\n}"
-	file, err := parser.ParseFile(token.NewFileSet(), "snippet.go", wrapped, 0)
+	file, err := parser.ParseFile(token.NewFileSet(), "snippet.go", "package example\n"+source, 0)
 	if err != nil {
-		return false
+		wrapped := "package example\nfunc example() {\n" + source + "\n}"
+		file, err = parser.ParseFile(token.NewFileSet(), "snippet.go", wrapped, 0)
+		if err != nil {
+			return false
+		}
 	}
 	found := false
 	ast.Inspect(file, func(node ast.Node) bool {

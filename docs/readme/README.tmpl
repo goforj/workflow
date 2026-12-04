@@ -12,28 +12,15 @@ Write durable, long-running workflows as Go functions. Workflow saves named step
 
 ## Quick start
 
-Start an expense approval with an in-memory store. The handler waits for a decision using `decision.Await(run)`. [Complete Go program](examples/quickstart/main.go)
-
-```go
-{{ snippet "memory-engine" "New" "NewMemoryStore" }}
-
-{{ snippet "typed-start" "Definition" "Register" "Start" }}
-```
-
-Drive the run locally with `Advance` and send the review decision as a typed signal.
+Request a review in a named step, then wait for a typed decision. The worker saves the completed step and resumes when the decision arrives.
 
 ```go
 {{ snippet "approval-signal" "Signal" }}
 
-{{ snippet "advance-run" "Advance" }}
-
-{{ snippet "signal-send" "Send" }}
-{{ snippet "resume-run" "Advance" }}
-
-{{ snippet "typed-result" "Result" }}
+{{ snippet "approval-handler" "Do" "Await" }}
 ```
 
-Run this example or try resuming an approval from SQLite. [Runnable quickstarts](examples#quick-start)
+The SQLite quickstart runs a worker, reopens the database, and resumes the approval without sending another review request. [Runnable quickstarts](examples#quick-start)
 
 <a name="stores-and-workers"></a>
 
@@ -66,7 +53,7 @@ See [Temporal runtime behavior](docs/temporal.md) for run IDs, signals, cancella
 | **Define** | [Run.Do](#run-do) · [Step](#step) · [Run.Sleep](#run-sleep) · [Wait](#wait) |
 | **Start** | [Definition](#definition) · [Register](#register) · [RegisterResult](#register-result) · [Engine.Start](#engine-start) |
 | **Advance** | [NewWorker](#new-worker) · [Worker.Run](#worker-run) · [Engine.Advance](#engine-advance) · [Engine.Inspect](#engine-inspect) |
-| **Resume** | [Signal.Send](#signal-send) · [Signal.Await](#signal-await) · [Inbox.Send](#inbox-send) · [Inbox.Next](#inbox-next) · [Inbox.NextWithin](#inbox-next-within) · [Engine.Signal](#engine-signal) · [Engine.Due](#engine-due) |
+| **Resume** | [Signal.Send](#signal-send) · [Signal.Await](#signal-await) · [Inbox.Send](#inbox-send) · [Inbox.Next](#inbox-next) · [Inbox.NextWithin](#inbox-next-within) · [Engine.RegisterMessages](#engine-register-messages) · [Engine.Signal](#engine-signal) · [Engine.Due](#engine-due) |
 | **Read output** | [Definition.Result](#definition-result) · [Engine.Result](#engine-result) |
 | **Step policy** | [WithRetry](#with-retry) · [WithRetryBackoff](#with-retry-backoff) · [WithTimeout](#with-timeout) · [Permanent](#permanent) · [CurrentStep](#current-step) |
 | **Operate** | [Engine.ListRuns](#engine-list-runs) · [Engine.SearchRuns](#engine-search-runs) · [Engine.InspectRevision](#engine-inspect-revision) · [Engine.RetryFailed](#engine-retry-failed) · [Engine.Cancel](#engine-cancel) · [Engine.Purge](#engine-purge) · [Engine.Prune](#engine-prune) · [Engine.PrunePage](#engine-prune-page) · [Engine.SetObserver](#engine-set-observer) |
@@ -215,6 +202,16 @@ Give each inbox read its own deadline. A late review can still be read by a late
 {{ snippet "database-first-review" "NextWithin" }}
 ```
 
+<a name="engine-register-messages"></a>
+
+#### Engine.RegisterMessages
+
+Register the allowed payloads on each embedded producer. Producers can validate messages before submitting them to a worker.
+
+```go
+{{ snippet "register-approval-messages" "RegisterMessages" }}
+```
+
 <a name="engine-signal"></a><a name="engine-due"></a>
 
 #### Engine.Signal · Engine.Due
@@ -311,7 +308,7 @@ Inspect a failed export's checkpoints and capture its revision before issuing an
 
 #### Engine.RetryFailed
 
-After restoring the ledger, retry the failed export with the inspected revision and a command ID. The worker reuses completed checkpoints. Repeat the same command if its acknowledgement is lost. [Operator walkthrough](docs/runtime.md#diagnose-a-waiting-or-failed-run)
+After restoring the ledger, retry the failed export with the inspected revision and a command ID. The worker reuses completed checkpoints and resets the attempt budget for the recorded cause of failure. Repeat the same command if its acknowledgement is lost. [Operator walkthrough](docs/runtime.md#diagnose-a-waiting-or-failed-run)
 
 ```go
 {{ snippet "retry-run" "RetryFailed" }}

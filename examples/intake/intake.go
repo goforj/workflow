@@ -36,9 +36,42 @@ type Expense struct {
 	Amount int64  `json:"amount_cents"`
 }
 
+// Review is an authenticated decision with a stable ID for redelivery.
+type Review struct {
+	RunID     string `json:"run_id"`
+	MessageID string `json:"message_id"`
+	Decision  string `json:"decision"`
+}
+
 // Handler stages a request and its workflow start in an application transaction.
 // The example uses a service token to authenticate the caller before reading the body.
 func Handler(db *sql.DB, token string) http.Handler {
+	return authenticatedPost(token, func(w http.ResponseWriter, r *http.Request) {
+		var expense Expense
+		if !decodeRequest(w, r, &expense) || !validID(expense.ID) || expense.Amount <= 0 {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		respond(w, stage(r.Context(), db, expense))
+	})
+}
+
+// ReviewHandler validates a decision and delivers it with the original message ID.
+// The service owning the token is responsible for authorizing the target run.
+func ReviewHandler(token string, send func(context.Context, Review) error) http.Handler {
+	return authenticatedPost(token, func(w http.ResponseWriter, r *http.Request) {
+		var review Review
+		if !decodeRequest(w, r, &review) || !validID(review.RunID) || !validID(review.MessageID) ||
+			(review.Decision != "approved" && review.Decision != "declined") {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		respond(w, send(r.Context(), review))
+	})
+}
+
+// authenticatedPost rejects unauthenticated calls before decoding application data.
+func authenticatedPost(token string, handle http.HandlerFunc) http.Handler {
 	want := sha256.Sum256([]byte("Bearer " + token))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
@@ -52,23 +85,38 @@ func Handler(db *sql.DB, token string) http.Handler {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
-		body := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
-		body.DisallowUnknownFields()
-		var expense Expense
-		if err := body.Decode(&expense); err != nil || body.Decode(new(any)) != io.EOF ||
-			expense.ID == "" || len(expense.ID) > 100 || strings.TrimSpace(expense.ID) != expense.ID || expense.Amount <= 0 {
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		switch err := stage(r.Context(), db, expense); {
-		case errors.Is(err, workflow.ErrConflict):
-			w.WriteHeader(http.StatusConflict)
-		case err != nil:
-			w.WriteHeader(http.StatusServiceUnavailable)
-		default:
-			w.WriteHeader(http.StatusAccepted)
-		}
+		handle(w, r)
 	})
+}
+
+// decodeRequest accepts one bounded JSON object under the route's schema.
+func decodeRequest(w http.ResponseWriter, r *http.Request, value any) bool {
+	body := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
+	body.DisallowUnknownFields()
+	return body.Decode(value) == nil && body.Decode(new(any)) == io.EOF
+}
+
+// validID applies the example's request and delivery ID limits.
+func validID(id string) bool {
+	return id != "" && len(id) <= 100 && strings.TrimSpace(id) == id
+}
+
+// respond preserves redelivery on ambiguous writes and reports rejected input.
+func respond(w http.ResponseWriter, err error) {
+	switch {
+	case err == nil:
+		w.WriteHeader(http.StatusAccepted)
+	case errors.Is(err, workflow.ErrCommitUnknown):
+		w.WriteHeader(http.StatusServiceUnavailable)
+	case errors.Is(err, workflow.ErrConflict), errors.Is(err, workflow.ErrClosed), errors.Is(err, workflow.ErrPurged):
+		w.WriteHeader(http.StatusConflict)
+	case errors.Is(err, workflow.ErrNotFound):
+		w.WriteHeader(http.StatusNotFound)
+	case errors.Is(err, workflow.ErrInvalid), errors.Is(err, workflow.ErrLimit):
+		w.WriteHeader(http.StatusBadRequest)
+	default:
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}
 }
 
 // stage couples the application write and relay intent to the same commit.

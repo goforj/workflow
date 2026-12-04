@@ -12,51 +12,30 @@ Write durable, long-running workflows as Go functions. Workflow saves named step
 
 ## Quick start
 
-Start an expense approval with an in-memory store. The handler waits for a decision using `decision.Await(run)`. [Complete Go program](examples/quickstart/main.go)
+Request a review in a named step, then wait for a typed decision. The worker saves the completed step and resumes when the decision arrives.
 
 ```go
-engine, err := workflow.New(workflow.NewMemoryStore(), workflow.Config{})
-if err != nil {
-	return err
-}
+const decision = workflow.Signal[string]("decision.v1")
 
-const approval = workflow.Definition[string, string]("expense-approval.v1")
-if err := approval.Register(engine, approveExpense); err != nil {
-	return err
-}
+func approveExpense(run *workflow.Run, expenseID string) (string, error) {
+	if err := run.Do("request review", func(context.Context) error {
+		_, err := fmt.Printf("Requested a review for %s\n", expenseID)
+		// Requested a review for EXP-42
+		return err
+	}); err != nil {
+		return "", err
+	}
 
-const runID = "approval-42"
-if _, err := approval.Start(ctx, engine, runID, "EXP-42"); err != nil {
-	return err
+	// Return Await's error so the engine can park the run and free the worker.
+	status, err := decision.Await(run)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%s: %s", expenseID, status), nil
 }
 ```
 
-Drive the run locally with `Advance` and send the review decision as a typed signal.
-
-```go
-const decision = workflow.Signal[string]("decision")
-
-// Advance runs until the workflow waits for a decision.
-if err := engine.Advance(ctx, runID); err != nil {
-	return err
-}
-
-if err := decision.Send(ctx, engine, runID, "approved"); err != nil {
-	return err
-}
-if err := engine.Advance(ctx, runID); err != nil {
-	return err
-}
-
-result, err := approval.Result(ctx, engine, runID)
-if err != nil {
-	return err
-}
-fmt.Println(result)
-// EXP-42: approved
-```
-
-Run this example or try resuming an approval from SQLite. [Runnable quickstarts](examples#quick-start)
+The SQLite quickstart runs a worker, reopens the database, and resumes the approval without sending another review request. [Runnable quickstarts](examples#quick-start)
 
 <a name="stores-and-workers"></a>
 
@@ -89,7 +68,7 @@ See [Temporal runtime behavior](docs/temporal.md) for run IDs, signals, cancella
 | **Define** | [Run.Do](#run-do) · [Step](#step) · [Run.Sleep](#run-sleep) · [Wait](#wait) |
 | **Start** | [Definition](#definition) · [Register](#register) · [RegisterResult](#register-result) · [Engine.Start](#engine-start) |
 | **Advance** | [NewWorker](#new-worker) · [Worker.Run](#worker-run) · [Engine.Advance](#engine-advance) · [Engine.Inspect](#engine-inspect) |
-| **Resume** | [Signal.Send](#signal-send) · [Signal.Await](#signal-await) · [Inbox.Send](#inbox-send) · [Inbox.Next](#inbox-next) · [Inbox.NextWithin](#inbox-next-within) · [Engine.Signal](#engine-signal) · [Engine.Due](#engine-due) |
+| **Resume** | [Signal.Send](#signal-send) · [Signal.Await](#signal-await) · [Inbox.Send](#inbox-send) · [Inbox.Next](#inbox-next) · [Inbox.NextWithin](#inbox-next-within) · [Engine.RegisterMessages](#engine-register-messages) · [Engine.Signal](#engine-signal) · [Engine.Due](#engine-due) |
 | **Read output** | [Definition.Result](#definition-result) · [Engine.Result](#engine-result) |
 | **Step policy** | [WithRetry](#with-retry) · [WithRetryBackoff](#with-retry-backoff) · [WithTimeout](#with-timeout) · [Permanent](#permanent) · [CurrentStep](#current-step) |
 | **Operate** | [Engine.ListRuns](#engine-list-runs) · [Engine.SearchRuns](#engine-search-runs) · [Engine.InspectRevision](#engine-inspect-revision) · [Engine.RetryFailed](#engine-retry-failed) · [Engine.Cancel](#engine-cancel) · [Engine.Purge](#engine-purge) · [Engine.Prune](#engine-prune) · [Engine.PrunePage](#engine-prune-page) · [Engine.SetObserver](#engine-set-observer) |
@@ -216,7 +195,8 @@ Poll the store for due runs. The database example processes up to four runs at a
 
 ```go
 worker, err := workflow.NewWorker(engine, workflow.WorkerConfig{
-	Concurrency: workerConcurrency,
+	Concurrency:  workerConcurrency,
+	DrainTimeout: 15 * time.Second,
 	Observe: func(event workflow.WorkerEvent) {
 		recordWorkerEvent(workerMetrics, logger, event)
 	},
@@ -242,8 +222,8 @@ state, err := engine.Inspect(ctx, runID)
 if err != nil {
 	return err
 }
-fmt.Printf("Approval is %s for a %s\n", state.Status, state.WaitingFor)
-// Approval is waiting for a decision
+fmt.Printf("Approval is %s (%s)\n", state.Status, state.WaitingFor)
+// Approval is waiting (decision.v1)
 ```
 
 ### Resume
@@ -263,7 +243,6 @@ if err := decision.Send(ctx, engine, runID, "approved"); err != nil {
 Inside the workflow, read the signal to finish the approval. Use `Signal.Wait` to set a deadline.
 
 ```go
-// Return Await's error so the engine can park the run and free the worker.
 status, err := decision.Await(run)
 if err != nil {
 	return "", err
@@ -310,6 +289,18 @@ first, received, err := reviews.NextWithin(
 )
 if err != nil || !received {
 	return nil, err
+}
+```
+
+<a name="engine-register-messages"></a>
+
+#### Engine.RegisterMessages
+
+Register the allowed payloads on each embedded producer. Producers can validate messages before submitting them to a worker.
+
+```go
+if err := engine.RegisterMessages(string(approval), decision.Schema()); err != nil {
+	return err
 }
 ```
 
@@ -464,7 +455,7 @@ for _, checkpoint := range failed.Checkpoints {
 
 #### Engine.RetryFailed
 
-After restoring the ledger, retry the failed export with the inspected revision and a command ID. The worker reuses completed checkpoints. Repeat the same command if its acknowledgement is lost. [Operator walkthrough](docs/runtime.md#diagnose-a-waiting-or-failed-run)
+After restoring the ledger, retry the failed export with the inspected revision and a command ID. The worker reuses completed checkpoints and resets the attempt budget for the recorded cause of failure. Repeat the same command if its acknowledgement is lost. [Operator walkthrough](docs/runtime.md#diagnose-a-waiting-or-failed-run)
 
 ```go
 if err := engine.RetryFailed(ctx, failed.Run.ID, failed.Revision, "ledger-restored"); err != nil {

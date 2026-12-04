@@ -26,7 +26,8 @@ func work(ctx context.Context, engine *workflow.Engine, logger *log.Logger) erro
 	defer logger.Printf("workflow worker metrics: %s", workerMetrics)
 	// begin run-worker
 	worker, err := workflow.NewWorker(engine, workflow.WorkerConfig{
-		Concurrency: workerConcurrency,
+		Concurrency:  workerConcurrency,
+		DrainTimeout: 15 * time.Second,
 		Observe: func(event workflow.WorkerEvent) {
 			recordWorkerEvent(workerMetrics, logger, event)
 		},

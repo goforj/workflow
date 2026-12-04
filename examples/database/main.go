@@ -45,6 +45,9 @@ func execute(ctx context.Context, args []string, out io.Writer, logger *log.Logg
 	if err != nil {
 		return err
 	}
+	if err := engine.RegisterMessages(approvalDefinition, reviews.Schema()); err != nil {
+		return err
+	}
 	switch command {
 	case "start":
 		_, err := expenseApproval.Start(ctx, engine, args[1], args[1])
@@ -134,6 +137,16 @@ func diagnose(ctx context.Context, engine *workflow.Engine, id string, out io.Wr
 			checkpoint.FailedAttempts, checkpoint.MaxAttempts, checkpoint.Deadline, view.StepFailures[checkpoint.Name]); err != nil {
 			return err
 		}
+	}
+	if view.FailedStep != "" {
+		if _, err := fmt.Fprintf(out, "failed_step=%q\n", view.FailedStep); err != nil {
+			return err
+		}
+	}
+	if issue := view.BadMessage; issue != nil {
+		_, err := fmt.Fprintf(out, "incompatible %s=%q checkpoint=%q message_id=%q\n",
+			issue.Kind, issue.Name, issue.Checkpoint, issue.MessageID)
+		return err
 	}
 	return nil
 }

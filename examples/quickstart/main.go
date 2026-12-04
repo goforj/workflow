@@ -9,7 +9,7 @@ import (
 )
 
 // begin approval-signal
-const decision = workflow.Signal[string]("decision")
+const decision = workflow.Signal[string]("decision.v1")
 
 // end approval-signal
 
@@ -53,8 +53,8 @@ func example(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("Approval is %s for a %s\n", state.Status, state.WaitingFor)
-	// Approval is waiting for a decision
+	fmt.Printf("Approval is %s (%s)\n", state.Status, state.WaitingFor)
+	// Approval is waiting (decision.v1)
 	// end inspect-run
 
 	// begin signal-send
@@ -78,18 +78,28 @@ func example(ctx context.Context) error {
 	return nil
 }
 
-// approveExpense returns the decision the reviewer sent for this expense.
+// approveExpense requests a review and returns the decision for this expense.
+// begin approval-handler
 func approveExpense(run *workflow.Run, expenseID string) (string, error) {
-	// begin signal-await
+	if err := run.Do("request review", func(context.Context) error {
+		_, err := fmt.Printf("Requested a review for %s\n", expenseID)
+		// Requested a review for EXP-42
+		return err
+	}); err != nil {
+		return "", err
+	}
+
 	// Return Await's error so the engine can park the run and free the worker.
 	status, err := decision.Await(run)
 	if err != nil {
 		return "", err
 	}
 	return fmt.Sprintf("%s: %s", expenseID, status), nil
-	// end signal-await
 }
 
+// end approval-handler
+
 // Output:
-// Approval is waiting for a decision
+// Requested a review for EXP-42
+// Approval is waiting (decision.v1)
 // EXP-42: approved

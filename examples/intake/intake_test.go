@@ -15,7 +15,7 @@ import (
 	"github.com/goforj/workflow/driver/sqlite"
 )
 
-// TestIntakeCommitsBeforeSubmission checks authentication, rollback and replay after an ambiguous submit.
+// TestIntakeCommitsBeforeSubmission checks rollback and recovery from lost start and review responses.
 func TestIntakeCommitsBeforeSubmission(t *testing.T) {
 	ctx := t.Context()
 	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "app.db"))
@@ -58,6 +58,12 @@ func TestIntakeCommitsBeforeSubmission(t *testing.T) {
 	post("example-token", `{"id":"EXP-42","amount_cents":1}`, http.StatusConflict)
 
 	const approve = workflow.Definition[Expense, bool]("approve.v1")
+	const decisions = workflow.Inbox[string]("reviews.v1")
+	require(t, engine.RegisterMessages(string(approve), decisions.Schema()), nil)
+	require(t, approve.Register(engine, func(run *workflow.Run, _ Expense) (bool, error) {
+		decision, err := decisions.Next(run, "review")
+		return decision == "approved", err
+	}), nil)
 	start := func(ctx context.Context, expense Expense) error {
 		outcome, err := approve.Start(ctx, engine, expense.ID, expense)
 		if err == nil && outcome == workflow.StartedNew {
@@ -87,6 +93,29 @@ func TestIntakeCommitsBeforeSubmission(t *testing.T) {
 	require(t, err, nil)
 	if delivered {
 		t.Fatal("delivered entry was submitted again")
+	}
+
+	require(t, engine.Advance(ctx, "EXP-42"), nil)
+	lost := true
+	handler = ReviewHandler("review-token", func(ctx context.Context, review Review) error {
+		err := decisions.Send(ctx, engine, review.RunID, review.MessageID, review.Decision)
+		if err == nil && lost {
+			lost = false
+			return workflow.ErrCommitUnknown
+		}
+		return err
+	})
+	const decision = `{"run_id":"EXP-42","message_id":"review-1","decision":"approved"}`
+	post("example-token", decision, http.StatusUnauthorized)
+	post("review-token", `{"run_id":"EXP-42","message_id":"review-1","decision":true}`, http.StatusBadRequest)
+	post("review-token", decision, http.StatusServiceUnavailable)
+	require(t, engine.Advance(ctx, "EXP-42"), nil)
+	post("review-token", decision, http.StatusAccepted)
+	post("review-token", `{"run_id":"EXP-42","message_id":"review-1","decision":"declined"}`, http.StatusConflict)
+	approved, err := approve.Result(ctx, engine, "EXP-42")
+	require(t, err, nil)
+	if !approved {
+		t.Fatal("the original decision was lost")
 	}
 }
 
