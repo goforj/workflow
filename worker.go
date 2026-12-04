@@ -2,13 +2,12 @@ package workflow
 
 import (
 	"context"
-	"sync"
 	"sync/atomic"
 	"time"
 )
 
 // WorkerConfig sets concurrency and polling backoff. Observe is optional and
-// must return promptly. Advance events can be delivered concurrently.
+// must return promptly so the worker can admit more runs.
 type WorkerConfig struct {
 	Concurrency int
 	PollMin     time.Duration
@@ -65,61 +64,113 @@ func (w *Worker) Run(ctx context.Context) error {
 		return ErrConflict
 	}
 	defer w.running.Store(false)
-	options := DueOptions{PageSize: w.config.Concurrency, RegisteredOnly: true}
-	delay := w.config.PollMin
-	for ctx.Err() == nil {
-		started := time.Now()
-		page, err := w.engine.ListDue(ctx, options)
-		w.report(WorkerEvent{Operation: "poll", Err: err, Due: len(page.Runs), Duration: time.Since(started)})
-		if err == nil {
-			options.After = page.Next
-			if w.advance(ctx, page) && (len(page.Runs) != 0 || page.Next != (DueCursor{})) {
-				delay = w.config.PollMin
-				continue
-			}
+	active := make(map[string]struct{}, w.config.Concurrency)
+	completed := make(chan WorkerEvent, w.config.Concurrency)
+	defer func() {
+		for range len(active) {
+			w.report(<-completed)
 		}
-		timer := time.NewTimer(delay)
+	}()
+	timer := time.NewTimer(0)
+	defer timer.Stop()
+
+	options := DueOptions{RegisteredOnly: true}
+	idleDelay, retryDelay := w.config.PollMin, w.config.PollMin
+	var idleUntil, retryUntil time.Time
+	backOff := func() {
+		now := time.Now()
+		if !retryUntil.After(now) {
+			retryUntil = now.Add(retryDelay)
+			retryDelay = w.nextDelay(retryDelay)
+		}
+	}
+	for ctx.Err() == nil {
+		var poll <-chan time.Time
+		options.PageSize = w.config.Concurrency - len(active)
+		if options.PageSize > 0 {
+			timer.Reset(max(0, time.Until(idleUntil), time.Until(retryUntil)))
+			poll = timer.C
+		}
 		select {
 		case <-ctx.Done():
-			timer.Stop()
 			return nil
-		case <-timer.C:
-			delay += min(delay, w.config.PollMax-delay)
+		case event := <-completed:
+			timer.Stop()
+			delete(active, event.RunID)
+			w.report(event)
+			if event.Err != nil {
+				backOff()
+			} else if !retryUntil.After(time.Now()) {
+				retryDelay = w.config.PollMin
+			}
+			// A freed slot can poll again even if the last scan was idle.
+			idleDelay = w.config.PollMin
+			idleUntil = time.Time{}
+		case <-poll:
+			page, err := w.poll(ctx, options)
+			if err != nil {
+				backOff()
+				continue
+			}
+			options.After = page.Next
+			admitted := w.admit(ctx, page.Runs, active, completed)
+			if page.Next == (DueCursor{}) {
+				idleUntil = time.Now().Add(idleDelay)
+				if !admitted {
+					idleDelay = w.nextDelay(idleDelay)
+				}
+			}
 		}
 	}
 	return nil
 }
 
-// advance runs one page within the worker's concurrency budget.
-func (w *Worker) advance(ctx context.Context, page DuePage) bool {
+// nextDelay doubles a delay without overflowing or exceeding the configured cap.
+func (w *Worker) nextDelay(delay time.Duration) time.Duration {
+	return delay + min(delay, w.config.PollMax-delay)
+}
+
+// poll keeps skipped records visible while the admission loop follows the cursor.
+func (w *Worker) poll(ctx context.Context, options DueOptions) (DuePage, error) {
+	started := time.Now()
+	page, err := w.engine.ListDue(ctx, options)
+	w.report(WorkerEvent{Operation: "poll", Err: err, Due: len(page.Runs), Duration: time.Since(started)})
 	for _, issue := range page.Skipped {
 		w.report(WorkerEvent{Operation: "skip", RunID: issue.ID, Err: issue.Err})
 	}
-	var group sync.WaitGroup
-	var failed atomic.Bool
-	for _, run := range page.Runs {
-		group.Go(func() {
-			if ctx.Err() != nil {
-				return
-			}
-			started := time.Now()
-			lag := w.engine.now().Sub(run.DueAt)
-			advance, cancel := context.WithTimeout(context.WithoutCancel(ctx), w.engine.lease)
-			defer cancel()
-			err := w.engine.Advance(advance, run.ID)
-			if err != nil {
-				failed.Store(true)
-			}
-			w.report(WorkerEvent{Operation: "advance", RunID: run.ID, Err: err, Lag: lag, Duration: time.Since(started)})
-		})
+	return page, err
+}
+
+// admit avoids claiming a run twice locally, even if its lease becomes due again.
+func (w *Worker) admit(ctx context.Context, runs []Snapshot, active map[string]struct{}, completed chan<- WorkerEvent) bool {
+	admitted := false
+	for _, run := range runs {
+		if _, running := active[run.ID]; running {
+			continue
+		}
+		active[run.ID] = struct{}{}
+		admitted = true
+		go func() { completed <- w.advance(ctx, run) }()
 	}
-	group.Wait()
-	return !failed.Load()
+	return admitted
+}
+
+// advance detaches admitted work from shutdown while keeping its lease budget.
+func (w *Worker) advance(ctx context.Context, run Snapshot) WorkerEvent {
+	if ctx.Err() != nil {
+		return WorkerEvent{RunID: run.ID}
+	}
+	started := time.Now()
+	lag := w.engine.now().Sub(run.DueAt)
+	advance, cancel := context.WithTimeout(context.WithoutCancel(ctx), w.engine.lease)
+	defer cancel()
+	err := w.engine.Advance(advance, run.ID)
+	return WorkerEvent{Operation: "advance", RunID: run.ID, Err: err, Lag: lag, Duration: time.Since(started)}
 }
 
 // report keeps an observer panic from interrupting worker recovery.
 func (w *Worker) report(event WorkerEvent) {
-	if w.config.Observe != nil {
+	if event.Operation != "" && w.config.Observe != nil {
 		defer func() { _ = recover() }()
 		w.config.Observe(event)
 	}

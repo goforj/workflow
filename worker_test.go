@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"errors"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -101,8 +102,8 @@ func TestWorkerRecoversAndDrains(t *testing.T) {
 		check(t, w.Run(ctx), nil)
 		w.config.Observe = nil
 		check(t, w.Run(ctx), nil)
-		if !w.advance(ctx, DuePage{Runs: []Snapshot{{ID: "unadmitted"}}}) {
-			t.Fatal("canceled admission reported an advance failure")
+		if event := w.advance(ctx, Snapshot{ID: "unadmitted"}); event.Operation != "" || event.RunID != "unadmitted" {
+			t.Fatalf("canceled admission reported an advance: %+v", event)
 		}
 	})
 }
@@ -124,5 +125,90 @@ func TestWorkerContinuesAfterASuccessfulPage(t *testing.T) {
 		check(t, err, nil)
 		check(t, w.Run(ctx), nil)
 		assertStatus(t, e, "run", Completed)
+	})
+}
+
+// TestWorkerRefillsAnAvailableSlot keeps a slow callback open while unrelated runs finish.
+func TestWorkerRefillsAnAvailableSlot(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e, err := New(NewMemoryStore(), Config{})
+		check(t, err, nil)
+		ctx, stop := context.WithCancel(t.Context())
+		defer stop()
+		release := make(chan struct{})
+		unblock := sync.OnceFunc(func() { close(release) })
+		defer unblock()
+		check(t, Register(e, "test", func(r *Run, slow bool) error {
+			return r.Do("work", func(context.Context) error {
+				if slow {
+					<-release
+				}
+				return nil
+			})
+		}), nil)
+		for i, id := range []string{"a-slow", "b-fast", "c-due", "d-due"} {
+			check(t, e.Start(ctx, id, "test", i == 0), nil)
+		}
+		w, err := NewWorker(e, WorkerConfig{Concurrency: 2})
+		check(t, err, nil)
+		done := make(chan error, 1)
+		go func() { done <- w.Run(ctx) }()
+		synctest.Wait()
+		assertStatus(t, e, "a-slow", Running)
+		for _, id := range []string{"b-fast", "c-due", "d-due"} {
+			assertStatus(t, e, id, Completed)
+		}
+		stop()
+		unblock()
+		check(t, <-done, nil)
+		assertStatus(t, e, "a-slow", Completed)
+	})
+}
+
+type blockedClaimStore struct {
+	*MemoryStore
+	claims  atomic.Int64
+	release <-chan struct{}
+}
+
+// Update keeps a claim visible in due scans until the test allows its write.
+func (s *blockedClaimStore) Update(ctx context.Context, record Record) (bool, error) {
+	if record.ID == "a-claim" && record.Revision == 2 {
+		s.claims.Add(1)
+		<-s.release
+	}
+	return s.MemoryStore.Update(ctx, record)
+}
+
+// TestWorkerScansPastAnInFlightClaim verifies an unacknowledged claim does not hide later runs.
+func TestWorkerScansPastAnInFlightClaim(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		unblock := sync.OnceFunc(func() { close(release) })
+		defer unblock()
+		store := &blockedClaimStore{MemoryStore: NewMemoryStore(), release: release}
+		e, err := New(store, Config{})
+		check(t, err, nil)
+		ctx, stop := context.WithCancel(t.Context())
+		defer stop()
+		check(t, Register(e, "test", func(*Run, bool) error { return nil }), nil)
+		check(t, e.Start(ctx, "a-claim", "test", false), nil)
+		w, err := NewWorker(e, WorkerConfig{Concurrency: 2, PollMin: time.Millisecond})
+		check(t, err, nil)
+		done := make(chan error, 1)
+		go func() { done <- w.Run(ctx) }()
+		synctest.Wait()
+		assertStatus(t, e, "a-claim", Pending)
+		check(t, e.Start(ctx, "b-due", "test", false), nil)
+		time.Sleep(time.Millisecond)
+		synctest.Wait()
+		assertStatus(t, e, "b-due", Completed)
+		if claims := store.claims.Load(); claims != 1 {
+			t.Fatalf("claim attempts = %d, want 1", claims)
+		}
+		stop()
+		unblock()
+		check(t, <-done, nil)
+		assertStatus(t, e, "a-claim", Completed)
 	})
 }

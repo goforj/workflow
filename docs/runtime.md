@@ -67,7 +67,7 @@ go -C examples run ./database review EXP-42 review-2 Alex
 go -C examples run ./database result EXP-42
 ```
 
-The saved result is `Approved by Priya, then Alex`. The worker polls up to four due runs per page and backs off when idle or after a transient error. It follows the cursor across skipped runs so a worker can still find compatible work in later pages.
+The saved result is `Approved by Priya, then Alex`. The worker runs up to four advances at once and polls for more work as slots free up. It backs off when idle or after a transient error and follows the cursor across skipped runs.
 
 ## Diagnose a waiting or failed run
 
