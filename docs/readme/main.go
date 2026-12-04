@@ -32,6 +32,7 @@ func generate(root string, check bool) error {
 		"/examples/database/approval.go",
 		"/examples/database/worker.go",
 		"/examples/database/operations_test.go",
+		"/examples/database/operator.go",
 		"/examples/queue/main.go",
 		"/engine_test.go",
 		"/signal_test.go",

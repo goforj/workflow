@@ -107,6 +107,8 @@ func TestSQLiteRetentionIndexErrors(t *testing.T) {
 	require(t, err, workflow.ErrInvalid)
 	_, err = store.Finished(ctx, invalidTime, 1)
 	require(t, err, workflow.ErrInvalid)
+	_, err = store.FinishedAfter(ctx, now, workflow.FinishedCursor{FinishedAt: invalidTime}, 1)
+	require(t, err, workflow.ErrInvalid)
 
 	record := workflow.Record{ID: "run", Revision: 1, State: []byte("original")}
 	_, err = store.Create(ctx, record)
@@ -123,6 +125,11 @@ func TestSQLiteRetentionIndexErrors(t *testing.T) {
 	require(t, err, nil)
 	if updated || !reflect.DeepEqual(finished, []workflow.FinishedRun{{ID: "run", Revision: 2}}) {
 		t.Fatalf("stale revision changed the index: %v, %v", updated, finished)
+	}
+	page, err := store.FinishedAfter(ctx, now, workflow.FinishedCursor{FinishedAt: now, ID: "run"}, 5)
+	require(t, err, nil)
+	if len(page) != 0 {
+		t.Fatalf("finished page repeated the cursor: %+v", page)
 	}
 	next.Revision++
 	_, err = store.Update(ctx, next)

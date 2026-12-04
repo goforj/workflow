@@ -92,7 +92,7 @@ See [Temporal runtime behavior](docs/temporal.md) for run IDs, signals, cancella
 | **Resume** | [Signal.Send](#signal-send) · [Signal.Await](#signal-await) · [Inbox.Send](#inbox-send) · [Inbox.Next](#inbox-next) · [Inbox.NextWithin](#inbox-next-within) · [Engine.Signal](#engine-signal) · [Engine.Due](#engine-due) |
 | **Read output** | [Definition.Result](#definition-result) · [Engine.Result](#engine-result) |
 | **Step policy** | [WithRetry](#with-retry) · [WithRetryBackoff](#with-retry-backoff) · [WithTimeout](#with-timeout) · [Permanent](#permanent) · [CurrentStep](#current-step) |
-| **Operate** | [Engine.ListRuns](#engine-list-runs) · [Engine.SearchRuns](#engine-search-runs) · [Engine.InspectRevision](#engine-inspect-revision) · [Engine.RetryFailed](#engine-retry-failed) · [Engine.Cancel](#engine-cancel) · [Engine.Purge](#engine-purge) · [Engine.Prune](#engine-prune) · [Engine.SetObserver](#engine-set-observer) |
+| **Operate** | [Engine.ListRuns](#engine-list-runs) · [Engine.SearchRuns](#engine-search-runs) · [Engine.InspectRevision](#engine-inspect-revision) · [Engine.RetryFailed](#engine-retry-failed) · [Engine.Cancel](#engine-cancel) · [Engine.Purge](#engine-purge) · [Engine.Prune](#engine-prune) · [Engine.PrunePage](#engine-prune-page) · [Engine.SetObserver](#engine-set-observer) |
 | **Queue** | [Adapter.Register](#adapter-register) · [Adapter.DispatchDue](#adapter-dispatch-due) |
 | **Test** | [Harness.Start](#harness-start) · [Harness.Travel](#harness-travel) · [StartRecorder.Start](#start-recorder-start) · [StartRecorder.Starts](#start-recorder-starts) |
 | **Temporal operations** | [ListExecutions](#list-executions) · [InspectExecution](#inspect-execution) · [ResetFailedExecution](#reset-failed-execution) |
@@ -508,7 +508,7 @@ fmt.Printf("Purged workflow data for %s\n", failed.Run.ID)
 
 #### Engine.Prune
 
-Remove workflow data from up to 100 runs that finished at least 24 hours ago. Use this call in a scheduled cleanup.
+Remove workflow data from up to 100 runs that finished at least 24 hours ago. This call stops at the first error.
 
 ```go
 count, err := engine.Prune(ctx, now.Add(-24*time.Hour), 100)
@@ -517,6 +517,24 @@ if err != nil {
 }
 fmt.Printf("Pruned workflow data from %d run\n", count)
 // Pruned workflow data from 1 run
+```
+
+<a name="engine-prune-page"></a>
+
+#### Engine.PrunePage
+
+Keep scheduled cleanup moving past unreadable runs. Report skipped IDs and pass `page.Next` into the next call with the same cutoff until the cursor is zero.
+
+```go
+page, pruneErr := engine.PrunePage(ctx, through, after, count)
+if _, err := fmt.Fprintf(out, "Pruned %d runs\n", page.Purged); err != nil {
+	return errors.Join(pruneErr, err)
+}
+for _, issue := range page.Skipped {
+	if _, err := fmt.Fprintf(out, "Skipped %q (%v)\n", issue.ID, issue.Err); err != nil {
+		return errors.Join(pruneErr, err)
+	}
+}
 ```
 
 <a name="engine-set-observer"></a>

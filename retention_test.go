@@ -117,3 +117,144 @@ func TestPruneErrors(t *testing.T) {
 		t.Fatalf("partial prune count = %d", count)
 	}
 }
+
+// TestPrunePagePassesUnreadableRuns keeps unreadable revisions while advancing the finish cursor.
+func TestPrunePagePassesUnreadableRuns(t *testing.T) {
+	ctx := t.Context()
+	store := NewMemoryStore()
+	engine, clock := testEngine(t, store)
+	at := engine.now()
+	for _, fixture := range []struct {
+		id, state string
+	}{{"b-future", `{"version":99}`}, {"a-broken", "invalid"}, {" invalid", "invalid"}} {
+		record := Record{ID: fixture.id, Revision: 1, State: []byte(fixture.state)}
+		created, err := store.Create(ctx, record)
+		check(t, err, nil)
+		record.Revision++
+		settled, err := store.UpdateFinished(ctx, record, at)
+		check(t, err, nil)
+		if !created || !settled {
+			t.Fatalf("could not seed %q", fixture.id)
+		}
+	}
+	check(t, Register(engine, "test", func(*Run, int) error { return nil }), nil)
+	check(t, engine.Start(ctx, "c-finished", "test", 0), nil)
+	check(t, engine.Advance(ctx, "c-finished"), nil)
+	clock.Add(int64(time.Hour))
+	check(t, engine.Start(ctx, "recent", "test", 0), nil)
+	check(t, engine.Advance(ctx, "recent"), nil)
+	count, err := engine.Prune(ctx, at, 1)
+	check(t, err, ErrState)
+	if count != 0 {
+		t.Fatalf("strict prune removed %d runs", count)
+	}
+
+	var cursor FinishedCursor
+	for _, want := range []RunIssue{{ID: " invalid", Err: ErrState}, {ID: "a-broken", Err: ErrState}, {ID: "b-future", Err: ErrStateVersion}} {
+		page, err := engine.PrunePage(ctx, at, cursor, 1)
+		check(t, err, nil)
+		if page.Purged != 0 || len(page.Skipped) != 1 || page.Skipped[0].ID != want.ID ||
+			page.Next.ID != want.ID || !page.Next.FinishedAt.Equal(at) {
+			t.Fatalf("page for %q = %+v", want.ID, page)
+		}
+		check(t, page.Skipped[0].Err, want.Err)
+		preserved, err := store.Load(ctx, want.ID)
+		check(t, err, nil)
+		if preserved.Revision != 2 {
+			t.Fatalf("unreadable record was changed: %+v", preserved)
+		}
+		cursor = page.Next
+	}
+	page, err := engine.PrunePage(ctx, at, cursor, 1)
+	check(t, err, nil)
+	if page.Purged != 1 || len(page.Skipped) != 0 || page.Next != (FinishedCursor{}) {
+		t.Fatalf("last page = %+v", page)
+	}
+	check(t, engine.Start(ctx, "c-finished", "test", 0), ErrPurged)
+	check(t, engine.Start(ctx, "recent", "test", 0), nil)
+}
+
+type finishedPageStore struct {
+	*MemoryStore
+	entries []FinishedEntry
+	scanErr error
+	failID  string
+}
+
+// FinishedAfter supplies pages with the invalid positions a custom store could return.
+func (s *finishedPageStore) FinishedAfter(context.Context, time.Time, FinishedCursor, int) ([]FinishedEntry, error) {
+	return s.entries, s.scanErr
+}
+
+// UpdateFinished can lose the acknowledgement for one selected purge.
+func (s *finishedPageStore) UpdateFinished(ctx context.Context, record Record, at time.Time) (bool, error) {
+	committed, err := s.MemoryStore.UpdateFinished(ctx, record, at)
+	if committed && at.IsZero() && record.ID == s.failID {
+		return false, ErrState
+	}
+	return committed, err
+}
+
+// TestPrunePageErrors covers invalid cursors, malformed pages, and uncertain writes.
+func TestPrunePageErrors(t *testing.T) {
+	ctx := t.Context()
+	engine, _ := testEngine(t, interceptedStore{Store: NewMemoryStore()})
+	at := engine.now()
+	_, err := engine.PrunePage(ctx, time.Time{}, FinishedCursor{}, 1)
+	check(t, err, ErrInvalid)
+	_, err = engine.PrunePage(ctx, at, FinishedCursor{}, 0)
+	check(t, err, ErrInvalid)
+	_, err = engine.PrunePage(ctx, at, FinishedCursor{}, 201)
+	check(t, err, ErrInvalid)
+	_, err = engine.PrunePage(ctx, at, FinishedCursor{ID: "a"}, 1)
+	check(t, err, ErrInvalid)
+	_, err = engine.PrunePage(ctx, at, FinishedCursor{}, 1)
+	check(t, err, ErrUnsupported)
+
+	store := &finishedPageStore{MemoryStore: NewMemoryStore()}
+	engine, _ = testEngine(t, store)
+	store.scanErr = context.Canceled
+	_, err = engine.PrunePage(ctx, at, FinishedCursor{}, 1)
+	check(t, err, context.Canceled)
+	store.scanErr = nil
+	absent := FinishedEntry{FinishedRun: FinishedRun{ID: "absent", Revision: 1}, FinishedAt: at}
+	for _, entries := range [][]FinishedEntry{
+		{absent, absent, absent},
+		{{FinishedRun: absent.FinishedRun}},
+		{{FinishedRun: absent.FinishedRun, FinishedAt: at.Add(time.Hour)}},
+		{absent, absent},
+	} {
+		store.entries = entries
+		_, err = engine.PrunePage(ctx, at, FinishedCursor{}, 1)
+		check(t, err, ErrState)
+	}
+	store.entries = []FinishedEntry{absent}
+	page, err := engine.PrunePage(ctx, at, FinishedCursor{}, 1)
+	check(t, err, nil)
+	if page.Purged != 0 || len(page.Skipped) != 1 || page.Skipped[0].ID != absent.ID || page.Next != (FinishedCursor{}) {
+		t.Fatalf("missing record page = %+v", page)
+	}
+	check(t, page.Skipped[0].Err, ErrNotFound)
+
+	check(t, Register(engine, "test", func(*Run, int) error { return nil }), nil)
+	store.entries = nil
+	for _, id := range []string{"a", "b", "c"} {
+		check(t, engine.Start(ctx, id, "test", 0), nil)
+		check(t, engine.Advance(ctx, id), nil)
+		record, err := store.Load(ctx, id)
+		check(t, err, nil)
+		store.entries = append(store.entries, FinishedEntry{
+			FinishedRun: FinishedRun{ID: id, Revision: record.Revision}, FinishedAt: at,
+		})
+	}
+	store.failID = "b"
+	page, err = engine.PrunePage(ctx, at, FinishedCursor{}, 2)
+	check(t, err, ErrCommitUnknown)
+	check(t, err, ErrState)
+	if page.Purged != 1 || len(page.Skipped) != 0 || page.Next != (FinishedCursor{}) {
+		t.Fatalf("uncertain write page = %+v", page)
+	}
+	check(t, engine.Start(ctx, "a", "test", 0), ErrPurged)
+	check(t, engine.Start(ctx, "b", "test", 0), ErrPurged)
+	check(t, engine.Start(ctx, "c", "test", 0), nil)
+}

@@ -16,11 +16,13 @@ CREATE TABLE IF NOT EXISTS workflow_finished (
 CREATE INDEX IF NOT EXISTS workflow_finished_age ON workflow_finished (finished_ns, id);
 `
 
-const finishedQuery = `SELECT f.id, f.revision FROM workflow_finished f
+const finishedRows = `SELECT f.id, f.revision, f.finished_ns FROM workflow_finished f
 	JOIN workflow_runs r ON r.id = f.id AND r.revision = f.revision
-	WHERE f.finished_ns <= ? ORDER BY f.finished_ns, f.id LIMIT ?`
+	WHERE f.finished_ns <= ?`
+const finishedQuery = finishedRows + ` ORDER BY f.finished_ns, f.id LIMIT ?`
+const finishedAfterQuery = finishedRows + ` AND (f.finished_ns, f.id) > (?, ?) ORDER BY f.finished_ns, f.id LIMIT ?`
 
-var _ workflow.RetentionStore = (*Store)(nil)
+var _ workflow.FinishedScanner = (*Store)(nil)
 
 // UpdateFinished commits finish metadata in the same transaction as the run.
 func (s *Store) UpdateFinished(ctx context.Context, record workflow.Record, finishedAt time.Time) (bool, error) {
@@ -58,6 +60,16 @@ func (s *Store) UpdateFinished(ctx context.Context, record workflow.Record, fini
 
 // Finished scans the age index and ignores superseded revisions.
 func (s *Store) Finished(ctx context.Context, through time.Time, limit int) ([]workflow.FinishedRun, error) {
+	entries, err := s.FinishedAfter(ctx, through, workflow.FinishedCursor{}, limit)
+	var runs []workflow.FinishedRun
+	for _, entry := range entries {
+		runs = append(runs, entry.FinishedRun)
+	}
+	return runs, err
+}
+
+// FinishedAfter reads one bounded page of the age index after the cursor.
+func (s *Store) FinishedAfter(ctx context.Context, through time.Time, after workflow.FinishedCursor, limit int) ([]workflow.FinishedEntry, error) {
 	if limit < 1 {
 		return nil, workflow.ErrInvalid
 	}
@@ -65,18 +77,28 @@ func (s *Store) Finished(ctx context.Context, through time.Time, limit int) ([]w
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.db.QueryContext(ctx, finishedQuery, cutoff, limit)
+	previous, err := deadline(after.FinishedAt)
+	if err != nil {
+		return nil, err
+	}
+	query, args := finishedQuery, []any{cutoff, limit}
+	if previous.Valid {
+		query, args = finishedAfterQuery, []any{cutoff, previous, after.ID, limit}
+	}
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var runs []workflow.FinishedRun
+	var entries []workflow.FinishedEntry
 	for rows.Next() {
-		var run workflow.FinishedRun
-		if err := rows.Scan(&run.ID, &run.Revision); err != nil {
+		var entry workflow.FinishedEntry
+		var finished int64
+		if err := rows.Scan(&entry.ID, &entry.Revision, &finished); err != nil {
 			return nil, err
 		}
-		runs = append(runs, run)
+		entry.FinishedAt = time.Unix(0, finished).UTC()
+		entries = append(entries, entry)
 	}
-	return runs, rows.Err()
+	return entries, rows.Err()
 }

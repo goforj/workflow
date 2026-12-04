@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/go-sql-driver/mysql"
@@ -51,6 +52,20 @@ func TestDuplicateKey(t *testing.T) {
 	if !duplicateKey(duplicate) || duplicateKey(invalidData) || duplicateKey(errors.New("transport failed")) {
 		t.Fatal("only the duplicate-key error should be recognized")
 	}
+}
+
+// TestFinishedAfter verifies that the MySQL driver exposes its paginated retention query.
+func TestFinishedAfter(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	requireMySQL(t, err, nil)
+	t.Cleanup(func() { _ = db.Close() })
+	store, err := New(db)
+	requireMySQL(t, err, nil)
+	mock.ExpectQuery("SELECT id, revision, finished_ns").WithArgs(int64(33), 1).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "revision", "finished_ns"}))
+	_, err = store.FinishedAfter(t.Context(), time.Unix(0, 33), workflow.FinishedCursor{}, 1)
+	requireMySQL(t, err, nil)
+	requireMySQL(t, mock.ExpectationsWereMet(), nil)
 }
 
 // requireMySQL reports unexpected errors at the operation under test.

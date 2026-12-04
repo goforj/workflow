@@ -13,10 +13,10 @@ import (
 
 // Statements defines the bound queries for one SQL dialect.
 type Statements struct {
-	Create, Load, Update string
-	Due, Scan, ScanDue   string
-	ScanDueAfter         string
-	Finished             string
+	Create, Load, Update                  string
+	Due, Scan, ScanDue                    string
+	ScanDueAfter                          string
+	Finished, FinishedPage, FinishedAfter string
 }
 
 // Store persists opaque workflow state and its scheduling indexes through a caller-owned pool.
@@ -158,6 +158,42 @@ func (s *Store) Finished(ctx context.Context, through time.Time, limit int) ([]w
 		runs = append(runs, run)
 	}
 	return runs, rows.Err()
+}
+
+// ReadFinishedPage lists one page using the driver's cursor-aware queries.
+// Drivers opt into FinishedScanner by exposing this as FinishedAfter.
+func ReadFinishedPage(ctx context.Context, s *Store, through time.Time, after workflow.FinishedCursor, limit int) ([]workflow.FinishedEntry, error) {
+	if limit < 1 {
+		return nil, workflow.ErrInvalid
+	}
+	cutoff, err := deadline(through)
+	if err != nil {
+		return nil, err
+	}
+	previous, err := deadline(after.FinishedAt)
+	if err != nil {
+		return nil, err
+	}
+	query, args := s.queries.FinishedPage, []any{cutoff, limit}
+	if previous.Valid {
+		query, args = s.queries.FinishedAfter, []any{cutoff, previous, previous, []byte(after.ID), limit}
+	}
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var entries []workflow.FinishedEntry
+	for rows.Next() {
+		var entry workflow.FinishedEntry
+		var finished int64
+		if err := rows.Scan(&entry.ID, &entry.Revision, &finished); err != nil {
+			return nil, err
+		}
+		entry.FinishedAt = time.Unix(0, finished).UTC()
+		entries = append(entries, entry)
+	}
+	return entries, rows.Err()
 }
 
 // visit leaves row ownership with the caller and closes the cursor when visiting stops.

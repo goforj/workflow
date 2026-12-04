@@ -74,7 +74,8 @@ func (r *testRows) Next(dest []driver.Value) error {
 
 var queries = Statements{
 	Create: "create", Load: "load", Update: "update", Due: "due", Scan: "scan",
-	ScanDue: "scan-due", ScanDueAfter: "scan-due-after", Finished: "finished",
+	ScanDue: "scan-due", ScanDueAfter: "scan-due-after",
+	Finished: "finished", FinishedPage: "finished-page", FinishedAfter: "finished-after",
 }
 
 // TestWrites checks byte arguments, lost revisions, and error classification at the driver boundary.
@@ -171,6 +172,8 @@ func TestQueries(t *testing.T) {
 		checkErr(t, err, workflow.ErrInvalid)
 		_, err = s.Finished(ctx, boundary.at, boundary.limit)
 		checkErr(t, err, workflow.ErrInvalid)
+		_, err = ReadFinishedPage(ctx, s, boundary.at, workflow.FinishedCursor{}, boundary.limit)
+		checkErr(t, err, workflow.ErrInvalid)
 	}
 	malformed := errors.New("query failed")
 	connection.query = func(string, []driver.NamedValue) (driver.Rows, error) { return nil, malformed }
@@ -178,6 +181,10 @@ func TestQueries(t *testing.T) {
 	checkErr(t, err, malformed)
 	_, err = s.Finished(ctx, now, 1)
 	checkErr(t, err, malformed)
+	_, err = ReadFinishedPage(ctx, s, now, workflow.FinishedCursor{}, 1)
+	checkErr(t, err, malformed)
+	_, err = ReadFinishedPage(ctx, s, now, workflow.FinishedCursor{FinishedAt: badDate}, 1)
+	checkErr(t, err, workflow.ErrInvalid)
 	checkErr(t, s.Scan(ctx, "", 1, visit), malformed)
 	for _, tc := range []struct {
 		row driver.Value
@@ -209,6 +216,31 @@ func TestQueries(t *testing.T) {
 		} else if err == nil {
 			t.Fatal("finished scan accepted NULL ID")
 		}
+		connection.query = func(query string, args []driver.NamedValue) (driver.Rows, error) {
+			assertQuery(t, query, args, queries.FinishedPage, int64(33), int64(2))
+			return &testRows{columns: []string{"id", "revision", "finished_ns"}, values: [][]driver.Value{{tc.row, int64(2), int64(32)}}}, nil
+		}
+		page, err := ReadFinishedPage(ctx, s, now, workflow.FinishedCursor{}, 2)
+		if tc.err == nil {
+			checkErr(t, err, nil)
+			want := []workflow.FinishedEntry{{FinishedRun: workflow.FinishedRun{ID: "a", Revision: 2}, FinishedAt: time.Unix(0, 32).UTC()}}
+			if !reflect.DeepEqual(page, want) {
+				t.Fatalf("first finished page = %v", page)
+			}
+		} else if err == nil {
+			t.Fatal("finished page accepted NULL ID")
+		}
+	}
+	after := workflow.FinishedCursor{FinishedAt: time.Unix(0, 31).UTC(), ID: "a\x00b"}
+	connection.query = func(query string, args []driver.NamedValue) (driver.Rows, error) {
+		assertQuery(t, query, args, queries.FinishedAfter, int64(33), int64(31), int64(31), []byte(after.ID), int64(2))
+		return &testRows{columns: []string{"id", "revision", "finished_ns"}, values: [][]driver.Value{{[]byte("b"), int64(2), int64(32)}}}, nil
+	}
+	finished, err := ReadFinishedPage(ctx, s, now, after, 2)
+	checkErr(t, err, nil)
+	want := []workflow.FinishedEntry{{FinishedRun: workflow.FinishedRun{ID: "b", Revision: 2}, FinishedAt: time.Unix(0, 32).UTC()}}
+	if !reflect.DeepEqual(finished, want) {
+		t.Fatalf("finished page = %v", finished)
 	}
 	columns := []string{"id", "revision", "due_ns", "state"}
 	connection.query = func(query string, args []driver.NamedValue) (driver.Rows, error) {

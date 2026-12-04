@@ -2,11 +2,14 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/goforj/workflow"
@@ -48,20 +51,41 @@ func listRuns(ctx context.Context, engine *workflow.Engine, args []string, out i
 	}{Runs: page.Runs, Next: page.NextAfterID, Skipped: skipped})
 }
 
-// pruneRuns removes payloads from a bounded batch of runs finished by the cutoff.
-func pruneRuns(ctx context.Context, engine *workflow.Engine, cutoff, limit string, out io.Writer) error {
-	through, err := time.Parse(time.RFC3339, cutoff)
+// pruneRuns removes payloads in finish order and reports where to resume.
+func pruneRuns(ctx context.Context, engine *workflow.Engine, args []string, out io.Writer) error {
+	through, err := time.Parse(time.RFC3339Nano, args[0])
 	if err != nil {
 		return fmt.Errorf("parse prune cutoff: %w", err)
 	}
-	count, err := strconv.Atoi(limit)
-	if err != nil || count < 1 {
-		return fmt.Errorf("prune limit must be positive: %w", workflow.ErrInvalid)
+	count, err := strconv.Atoi(args[1])
+	if err != nil || count < 1 || count > 200 {
+		return fmt.Errorf("prune limit must be from 1 to 200: %w", workflow.ErrInvalid)
 	}
-	purged, err := engine.Prune(ctx, through, count)
-	if err != nil {
+	var after workflow.FinishedCursor
+	if len(args) == 3 {
+		timestamp, encodedID, ok := strings.Cut(args[2], "/")
+		at, timeErr := time.Parse(time.RFC3339Nano, timestamp)
+		id, decodeErr := base64.RawURLEncoding.DecodeString(encodedID)
+		if !ok || timeErr != nil || at.IsZero() || decodeErr != nil {
+			return fmt.Errorf("invalid prune cursor: %w", workflow.ErrInvalid)
+		}
+		after = workflow.FinishedCursor{FinishedAt: at, ID: string(id)}
+	}
+	// begin prune-page
+	page, pruneErr := engine.PrunePage(ctx, through, after, count)
+	if _, err := fmt.Fprintf(out, "Pruned %d runs\n", page.Purged); err != nil {
+		return errors.Join(pruneErr, err)
+	}
+	for _, issue := range page.Skipped {
+		if _, err := fmt.Fprintf(out, "Skipped %q (%v)\n", issue.ID, issue.Err); err != nil {
+			return errors.Join(pruneErr, err)
+		}
+	}
+	// end prune-page
+	if !page.Next.FinishedAt.IsZero() {
+		encodedID := base64.RawURLEncoding.EncodeToString([]byte(page.Next.ID))
+		_, err := fmt.Fprintf(out, "Next cursor %s/%s\n", page.Next.FinishedAt.Format(time.RFC3339Nano), encodedID)
 		return err
 	}
-	_, err = fmt.Fprintf(out, "Pruned %d runs\n", purged)
-	return err
+	return pruneErr
 }

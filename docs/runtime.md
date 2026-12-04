@@ -38,7 +38,7 @@ Use `Engine.InspectRevision` to read run status, overdue age, lease losses, reda
 
 `Engine.RetryFailed` reopens the failed revision the operator reviewed. A guarded run preserves earlier handled failures and gives the last recorded failed step a new attempt budget. Completed checkpoints stay available and the worker advances through its normal scheduling path.
 
-Use `Engine.Cancel` to clear a pending wake-up and revoke the worker's claim. Repeating cancellation is safe. An external call already in progress can still complete. The canceled worker cannot commit its result or begin another step.
+Use `Engine.Cancel` to clear a pending wake-up and revoke the worker's claim. Repeating cancellation is safe. The worker checks its claim after saving a step reservation and before calling the step. Cancellation can race with an external call after that final check. The revoked claim prevents the worker from saving further progress.
 
 Register `Engine.SetObserver` on each producer and worker whose lifecycle changes you want to observe. The callback receives a snapshot, previous status, timestamp, and revision after an acknowledged commit. A purge sets `Event.Purged`. Concurrent operations can invoke the observer concurrently, and their events can arrive in a different order from their revisions. Keep callbacks short and safe to call concurrently. Use store inspection to recover durable state after a process exits between committing a change and invoking the observer. Use `SetStepObserver` for callback duration, attempt, and redacted outcome. Use `WorkerConfig.Observe` for poll durations, due candidates, advance lag, and storage failures. Export counts and latencies by operation. Keep run IDs in logs and traces to avoid unbounded metric labels.
 
@@ -86,7 +86,7 @@ go -C examples run ./database prune 2026-12-01T00:00:00Z 100
 go -C examples run ./database check-replay EXP-43
 ```
 
-Pass `next_after_id` back as `-after` with the same filters until it is absent. Continue even if the page only contains skipped records. Run `check-replay` with the candidate worker's registrations for representative waiting runs before deployment.
+Pass `next_after_id` back as `-after` with the same filters until it is absent. If `prune` prints a `Next cursor` line, pass the value as the argument after the limit and keep the cutoff fixed. Continue either scan even if the page only contains skipped records. Run `check-replay` with the candidate worker's registrations for representative waiting runs before deployment.
 
 The example counts worker polls, due candidates, failed runs, missing definitions, lease losses, and admission lag. It logs run IDs and revisions with errors and prints its counters when the worker drains. The Queue example counts failed dispatch scans. Export the counters through your application's private metrics listener or collect them with your existing logger. Track typed replay failures and aged due runs by definition when setting alerts. [Worker telemetry](../examples/database/worker.go) · [Queue scheduler](../examples/queue/main.go)
 
@@ -125,7 +125,9 @@ Workflow encodes inputs, results, and signal values as JSON. Each value can cont
 
 Use `Engine.Purge` to remove a finished run's input, result, messages, and checkpoints. The run stays visible in listings with its original status, and `Start`, `Result`, and `Retry` return `ErrPurged` for its reserved ID. Purging a failed run gives up its checkpoints and retry eligibility. Keep failed checkpoints until your operational recovery window ends. Apply your payload retention policy to database pages, WAL files, and backups. Permanent ID reservations survive purge and are part of capacity planning.
 
-Call `Engine.Prune` from an application scheduler with a cutoff and a batch limit from 1 to 200. It selects runs that finished at or before the cutoff, oldest first, and rechecks each revision before purging. A run that changed after selection stays eligible for future scans under its new finish time. The memory and SQL stores support the finish index. SQLite runs that finished before the index was introduced can still be purged by ID. Custom stores can implement `RetentionStore` to support age-based cleanup.
+Call `Engine.PrunePage` from a scheduler with a fixed cutoff and a page limit from 1 to 200. It rechecks each finished revision before purging and leaves unreadable runs in `Skipped` for review. Log those IDs and follow `Next` with the same cutoff, even when `Purged` is zero. A zero `Next` ends the sweep. Start each sweep with a zero cursor. If a store error interrupts a page, the result reports confirmed purges. Retry from that page's input cursor.
+
+Memory, SQLite, PostgreSQL, and MySQL support paged cleanup. Custom stores can implement `FinishedScanner` for paging or `RetentionStore` for `Engine.Prune`, which stops at the first error. Runs that change after selection stay eligible for future sweeps. Use `Engine.Purge` by ID for runs that finished before SQLite had a finish index.
 
 ## Run results
 

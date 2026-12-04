@@ -126,6 +126,126 @@ func TestDatabaseOperatorHistory(t *testing.T) {
 	}
 }
 
+// TestDatabasePrunePagePassesUnreadableRuns verifies finish cursors over unreadable persisted state.
+func TestDatabasePrunePagePassesUnreadableRuns(t *testing.T) {
+	for _, driver := range databases {
+		t.Run(driver, func(t *testing.T) {
+			ctx := t.Context()
+			db := testDatabase(t, driver)
+			writer, closeWriter, err := db.open(ctx, true)
+			require(t, err, nil)
+			t.Cleanup(func() { require(t, closeWriter(), nil) })
+			reader, closeReader, err := db.open(ctx, false)
+			require(t, err, nil)
+			t.Cleanup(func() { require(t, closeReader(), nil) })
+			cutoff := time.Unix(100, 123).UTC()
+			want := []workflow.Record{
+				{ID: "Z-future", Revision: 2, State: []byte(`{"version":99}`)},
+				{ID: "a-broken", Revision: 2, State: []byte("invalid")},
+				{ID: "z-finished", Revision: 2, State: []byte(`{"version":1,"definition":"test","status":"completed","result":true}`)},
+			}
+			for _, record := range want {
+				seedFinishedRun(t, writer, record, cutoff)
+			}
+			engine, err := workflow.New(reader, workflow.Config{})
+			require(t, err, nil)
+			_, err = engine.Prune(ctx, cutoff, 1)
+			require(t, err, workflow.ErrStateVersion)
+			var cursor workflow.FinishedCursor
+			for i, reason := range []error{workflow.ErrStateVersion, workflow.ErrState} {
+				page, err := engine.PrunePage(ctx, cutoff, cursor, 1)
+				require(t, err, nil)
+				record := want[i]
+				if page.Purged != 0 || len(page.Skipped) != 1 || page.Skipped[0].ID != record.ID ||
+					page.Next.ID != record.ID || !page.Next.FinishedAt.Equal(cutoff) {
+					t.Fatalf("page for %q = %+v", record.ID, page)
+				}
+				require(t, page.Skipped[0].Err, reason)
+				current, err := writer.Load(ctx, record.ID)
+				require(t, err, nil)
+				if current.Revision != record.Revision || !slices.Equal(current.State, record.State) {
+					t.Fatalf("unreadable revision changed: %+v", current)
+				}
+				cursor = page.Next
+			}
+			page, err := engine.PrunePage(ctx, cutoff, cursor, 1)
+			require(t, err, nil)
+			if page.Purged != 1 || len(page.Skipped) != 0 || page.Next != (workflow.FinishedCursor{}) {
+				t.Fatalf("last page = %+v", page)
+			}
+			var result bool
+			require(t, engine.Result(ctx, "z-finished", &result), workflow.ErrPurged)
+		})
+	}
+}
+
+// seedFinishedRun writes a fixture and its finish index through the public store contract.
+func seedFinishedRun(t *testing.T, store workflow.Store, final workflow.Record, at time.Time) {
+	t.Helper()
+	initial := workflow.Record{ID: final.ID, Revision: 1, State: final.State}
+	created, err := store.Create(t.Context(), initial)
+	require(t, err, nil)
+	settled, err := store.(workflow.RetentionStore).UpdateFinished(t.Context(), final, at)
+	require(t, err, nil)
+	if !created || !settled {
+		t.Fatalf("could not seed %q", final.ID)
+	}
+}
+
+type delayedReservationStore struct {
+	workflow.Store
+	cancel func() error
+}
+
+// Update delays acknowledgement of the step reservation until a second connection cancels the run.
+func (s delayedReservationStore) Update(ctx context.Context, record workflow.Record) (bool, error) {
+	won, err := s.Store.Update(ctx, record)
+	if won && record.Revision == 3 {
+		return won, s.cancel()
+	}
+	return won, err
+}
+
+// TestDatabaseCancelBeforeCallback verifies cancellation after the reservation commits.
+func TestDatabaseCancelBeforeCallback(t *testing.T) {
+	for _, driver := range databases {
+		t.Run(driver, func(t *testing.T) {
+			ctx := t.Context()
+			db := testDatabase(t, driver)
+			operatorStore, closeOperator, err := db.open(ctx, true)
+			require(t, err, nil)
+			t.Cleanup(func() { require(t, closeOperator(), nil) })
+			store, closeWorker, err := db.open(ctx, false)
+			require(t, err, nil)
+			t.Cleanup(func() { require(t, closeWorker(), nil) })
+			operator, err := workflow.New(operatorStore, workflow.Config{})
+			require(t, err, nil)
+			const id = "cancel-before-callback"
+			worker, err := workflow.New(delayedReservationStore{
+				Store: store, cancel: func() error { return operator.Cancel(ctx, id) },
+			}, workflow.Config{})
+			require(t, err, nil)
+			const definition = workflow.Definition[string, string]("test.cancel.v1")
+			calls := 0
+			require(t, definition.Register(worker, func(run *workflow.Run, input string) (string, error) {
+				err := run.Do("external write", func(context.Context) error {
+					calls++
+					return nil
+				})
+				return input, err
+			}), nil)
+			_, err = definition.Start(ctx, operator, id, "write")
+			require(t, err, nil)
+			require(t, worker.Advance(ctx, id), workflow.ErrLeaseLost)
+			run, err := operator.Inspect(ctx, id)
+			require(t, err, nil)
+			if run.Status != workflow.Canceled || calls != 0 {
+				t.Fatalf("run %s executed %d external calls", run.Status, calls)
+			}
+		})
+	}
+}
+
 type replayStore struct {
 	workflow.Store
 	workflow.RetentionStore

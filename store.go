@@ -105,6 +105,16 @@ func (s *MemoryStore) UpdateFinished(ctx context.Context, record Record, finishe
 
 // Finished lists current finished revisions in retention order.
 func (s *MemoryStore) Finished(ctx context.Context, through time.Time, limit int) ([]FinishedRun, error) {
+	entries, err := s.FinishedAfter(ctx, through, FinishedCursor{}, limit)
+	var runs []FinishedRun
+	for _, entry := range entries {
+		runs = append(runs, entry.FinishedRun)
+	}
+	return runs, err
+}
+
+// FinishedAfter lists a page of finished revisions after the requested position.
+func (s *MemoryStore) FinishedAfter(ctx context.Context, through time.Time, after FinishedCursor, limit int) ([]FinishedEntry, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -113,18 +123,15 @@ func (s *MemoryStore) Finished(ctx context.Context, through time.Time, limit int
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	var matches []FinishedRun
+	var matches []FinishedEntry
 	for id, finishedAt := range s.finished {
-		if !finishedAt.After(through) {
-			matches = append(matches, FinishedRun{ID: id, Revision: s.records[id].Revision})
+		entry := FinishedEntry{FinishedRun: FinishedRun{ID: id, Revision: s.records[id].Revision}, FinishedAt: finishedAt}
+		if !finishedAt.After(through) && entry.cursor().after(after) {
+			matches = append(matches, entry)
 		}
 	}
 	sort.Slice(matches, func(i, j int) bool {
-		left, right := matches[i].ID, matches[j].ID
-		if s.finished[left].Equal(s.finished[right]) {
-			return left < right
-		}
-		return s.finished[left].Before(s.finished[right])
+		return matches[j].cursor().after(matches[i].cursor())
 	})
 	return matches[:min(limit, len(matches))], nil
 }

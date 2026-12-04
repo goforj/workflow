@@ -9,6 +9,80 @@ import (
 	"time"
 )
 
+type reservedStepStore struct {
+	*MemoryStore
+	afterReserve func()
+}
+
+// Update lets an operator change the run after the step reservation commits.
+func (s reservedStepStore) Update(ctx context.Context, record Record) (bool, error) {
+	committed, err := s.MemoryStore.Update(ctx, record)
+	if committed && record.Revision == 3 {
+		s.afterReserve()
+	}
+	return committed, err
+}
+
+// TestCanceledReservationSkipsCallback exercises a cancellation during the reservation acknowledgement.
+func TestCanceledReservationSkipsCallback(t *testing.T) {
+	ctx := t.Context()
+	memory := NewMemoryStore()
+	operator, _ := testEngine(t, memory)
+	worker, err := New(reservedStepStore{MemoryStore: memory, afterReserve: func() {
+		check(t, operator.Cancel(ctx, "run"), nil)
+		assertStatus(t, operator, "run", Canceled)
+	}}, Config{Clock: operator.now})
+	check(t, err, nil)
+	const definition = Definition[int, int]("export.v1")
+	check(t, definition.Register(worker, func(r *Run, _ int) (int, error) {
+		_ = r.Do("send export", func(context.Context) error {
+			t.Error("a canceled reservation started an external call")
+			return nil
+		})
+		return 0, nil
+	}), nil)
+	_, err = definition.Start(ctx, worker, "run", 0)
+	check(t, err, nil)
+	check(t, worker.Advance(ctx, "run"), ErrLeaseLost)
+	assertStatus(t, operator, "run", Canceled)
+}
+
+type delayedClaimReadStore struct {
+	*MemoryStore
+	afterRead func()
+}
+
+// Load models a successful storage read whose response arrives after the caller cancels.
+func (s delayedClaimReadStore) Load(ctx context.Context, id string) (Record, error) {
+	record, err := s.MemoryStore.Load(ctx, id)
+	if err == nil && record.Revision == 2 {
+		s.afterRead()
+	}
+	return record, err
+}
+
+// TestCanceledCallbackContextSkipsWork prevents invocation with an expired attempt context.
+func TestCanceledCallbackContextSkipsWork(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	memory := NewMemoryStore()
+	e, _ := testEngine(t, delayedClaimReadStore{MemoryStore: memory, afterRead: cancel})
+	check(t, Register(e, "export.v1", func(r *Run, _ int) error {
+		return r.Do("send export", func(context.Context) error {
+			t.Error("callback started after the caller canceled")
+			return nil
+		})
+	}), nil)
+	check(t, e.Start(ctx, "run", "export.v1", 0), nil)
+	check(t, e.Advance(ctx, "run"), context.Canceled)
+	operator, _ := testEngine(t, memory)
+	view, err := operator.InspectRevision(t.Context(), "run")
+	check(t, err, nil)
+	if view.Run.Status != Running || len(view.Checkpoints) != 0 {
+		t.Fatalf("interrupted callback changed the claim: %+v", view)
+	}
+}
+
 // TestStepTimeoutRejectsAnImpossibleLease prevents repeated claims that can
 // never give the attempt its configured timeout.
 func TestStepTimeoutRejectsAnImpossibleLease(t *testing.T) {

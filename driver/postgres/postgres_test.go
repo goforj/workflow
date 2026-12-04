@@ -3,6 +3,7 @@ package postgres
 import (
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/goforj/workflow"
@@ -77,6 +78,20 @@ func TestPostgresMigrateSchema(t *testing.T) {
 		}
 		requirePostgres(t, Migrate(ctx, db), shape.want)
 	}
+	requirePostgres(t, mock.ExpectationsWereMet(), nil)
+}
+
+// TestFinishedAfter verifies that PostgreSQL exposes its paginated retention query.
+func TestFinishedAfter(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	requirePostgres(t, err, nil)
+	t.Cleanup(func() { _ = db.Close() })
+	store, err := New(db)
+	requirePostgres(t, err, nil)
+	mock.ExpectQuery("SELECT id, revision, finished_ns").WithArgs(int64(33), 1).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "revision", "finished_ns"}))
+	_, err = store.FinishedAfter(t.Context(), time.Unix(0, 33), workflow.FinishedCursor{}, 1)
+	requirePostgres(t, err, nil)
 	requirePostgres(t, mock.ExpectationsWereMet(), nil)
 }
 

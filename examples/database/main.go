@@ -33,8 +33,8 @@ func execute(ctx context.Context, args []string, out io.Writer, logger *log.Logg
 	command := args[0]
 	counts := map[string]int{"start": 2, "work": 1, "review": 4, "inspect": 2, "result": 2, "diagnose": 2,
 		"retry": 4, "cancel": 2, "prune": 3, "check-replay": 2}
-	if command != "list" && len(args) != counts[command] {
-		return errors.New("use start RUN_ID, work, review RUN_ID MESSAGE_ID REVIEWER, inspect RUN_ID, result RUN_ID, diagnose RUN_ID, retry RUN_ID REVISION COMMAND_ID, cancel RUN_ID, prune CUTOFF LIMIT, check-replay RUN_ID, or list [-definition NAME] [-status STATUS] [-after ID] [-limit COUNT]")
+	if command != "list" && len(args) != counts[command] && !(command == "prune" && len(args) == 4) {
+		return errors.New("use start RUN_ID, work, review RUN_ID MESSAGE_ID REVIEWER, inspect RUN_ID, result RUN_ID, diagnose RUN_ID, retry RUN_ID REVISION COMMAND_ID, cancel RUN_ID, prune CUTOFF LIMIT [CURSOR], check-replay RUN_ID, or list [-definition NAME] [-status STATUS] [-after ID] [-limit COUNT]")
 	}
 	store, closeStore, err := databaseFromEnv().open(ctx, command == "start")
 	if err != nil {
@@ -74,7 +74,7 @@ func execute(ctx context.Context, args []string, out io.Writer, logger *log.Logg
 	case "cancel":
 		return engine.Cancel(ctx, args[1])
 	case "prune":
-		return pruneRuns(ctx, engine, args[1], args[2], out)
+		return pruneRuns(ctx, engine, args[1:], out)
 	case "check-replay":
 		if err := registerApproval(engine, io.Discard); err != nil {
 			return err

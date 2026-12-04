@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/go-sql-driver/mysql"
 	"github.com/goforj/workflow"
@@ -33,13 +34,23 @@ var statements = sqlstore.Statements{
 		WHERE due_ns <= ? ORDER BY due_ns, id LIMIT ?`,
 	ScanDueAfter: `SELECT id, revision, due_ns, state FROM workflow_runs
 		WHERE due_ns <= ? AND (due_ns > ? OR (due_ns = ? AND id > ?)) ORDER BY due_ns, id LIMIT ?`,
-	Finished: `SELECT id, revision FROM workflow_runs WHERE finished_ns <= ? ORDER BY finished_ns, id LIMIT ?`,
+	Finished:     `SELECT id, revision FROM workflow_runs WHERE finished_ns <= ? ORDER BY finished_ns, id LIMIT ?`,
+	FinishedPage: `SELECT id, revision, finished_ns FROM workflow_runs WHERE finished_ns <= ? ORDER BY finished_ns, id LIMIT ?`,
+	FinishedAfter: `SELECT id, revision, finished_ns FROM workflow_runs
+		WHERE finished_ns <= ? AND (finished_ns > ? OR (finished_ns = ? AND id > ?)) ORDER BY finished_ns, id LIMIT ?`,
 }
 
 type relationalStore = sqlstore.Store
 
 // Store holds MySQL-backed workflow state, deadlines, and retention data.
 type Store struct{ *relationalStore }
+
+var _ workflow.FinishedScanner = (*Store)(nil)
+
+// FinishedAfter reads a page of finished revisions after the cursor.
+func (s *Store) FinishedAfter(ctx context.Context, through time.Time, after workflow.FinishedCursor, limit int) ([]workflow.FinishedEntry, error) {
+	return sqlstore.ReadFinishedPage(ctx, s.relationalStore, through, after, limit)
+}
 
 // New borrows db without running migrations. Apply SchemaV1 or call Migrate
 // before using the store. The caller closes the pool after workers stop.

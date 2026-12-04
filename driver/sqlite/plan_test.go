@@ -28,6 +28,7 @@ func TestSQLiteIndexedDiscovery(t *testing.T) {
 	assertSQLiteIndex(t, store.db, "workflow_runs_due", dueRecordsQuery+` AND (due_ns, id) > (?, ?) ORDER BY due_ns, id LIMIT ?`,
 		int64(40), int64(18), "run-000018", 10)
 	assertSQLiteIndex(t, store.db, "workflow_finished_age", finishedQuery, int64(100), 10)
+	assertSQLiteIndex(t, store.db, "workflow_finished_age", finishedAfterQuery, int64(100), int64(66), "run-000066", 10)
 }
 
 // assertSQLiteIndex checks that SQLite plans the actual store query with the expected index.

@@ -46,6 +46,26 @@ func TestOperatorCommands(t *testing.T) {
 	require(t, execute(ctx, []string{"start", "EXP-42"}, &output, logger), workflow.ErrPurged)
 	require(t, execute(ctx, []string{"prune", time.Now().UTC().Format(time.RFC3339), "0"}, &output, logger), workflow.ErrInvalid)
 	require(t, execute(ctx, []string{"list", "extra"}, &output, logger), workflow.ErrInvalid)
+
+	store, closeStore, err := databaseFromEnv().open(ctx, false)
+	require(t, err, nil)
+	t.Cleanup(func() { require(t, closeStore(), nil) })
+	for _, fixture := range []workflow.Record{
+		{ID: "future", Revision: 2, State: []byte(`{"version":99}`)},
+		{ID: "old", Revision: 2, State: []byte(`{"version":1,"definition":"test","status":"completed"}`)},
+	} {
+		seedFinishedRun(t, store, fixture, time.Unix(100, 123).UTC())
+	}
+	cutoff := time.Now().Add(time.Minute).UTC().Format(time.RFC3339Nano)
+	first := run("prune", cutoff, "1")
+	_, cursor, ok := strings.Cut(strings.TrimSpace(first), "Next cursor ")
+	if !ok || !strings.Contains(first, `Skipped "future"`) || !strings.HasPrefix(first, "Pruned 0 runs\n") {
+		t.Fatalf("first retention page = %q", first)
+	}
+	if last := run("prune", cutoff, "1", cursor); last != "Pruned 1 runs\n" {
+		t.Fatalf("last retention page = %q", last)
+	}
+	require(t, execute(ctx, []string{"prune", cutoff, "1", "invalid"}, &output, logger), workflow.ErrInvalid)
 }
 
 // TestWorkerMetrics verifies that overdue runs and admission failures feed bounded counters.

@@ -69,7 +69,7 @@ See [Temporal runtime behavior](docs/temporal.md) for run IDs, signals, cancella
 | **Resume** | [Signal.Send](#signal-send) · [Signal.Await](#signal-await) · [Inbox.Send](#inbox-send) · [Inbox.Next](#inbox-next) · [Inbox.NextWithin](#inbox-next-within) · [Engine.Signal](#engine-signal) · [Engine.Due](#engine-due) |
 | **Read output** | [Definition.Result](#definition-result) · [Engine.Result](#engine-result) |
 | **Step policy** | [WithRetry](#with-retry) · [WithRetryBackoff](#with-retry-backoff) · [WithTimeout](#with-timeout) · [Permanent](#permanent) · [CurrentStep](#current-step) |
-| **Operate** | [Engine.ListRuns](#engine-list-runs) · [Engine.SearchRuns](#engine-search-runs) · [Engine.InspectRevision](#engine-inspect-revision) · [Engine.RetryFailed](#engine-retry-failed) · [Engine.Cancel](#engine-cancel) · [Engine.Purge](#engine-purge) · [Engine.Prune](#engine-prune) · [Engine.SetObserver](#engine-set-observer) |
+| **Operate** | [Engine.ListRuns](#engine-list-runs) · [Engine.SearchRuns](#engine-search-runs) · [Engine.InspectRevision](#engine-inspect-revision) · [Engine.RetryFailed](#engine-retry-failed) · [Engine.Cancel](#engine-cancel) · [Engine.Purge](#engine-purge) · [Engine.Prune](#engine-prune) · [Engine.PrunePage](#engine-prune-page) · [Engine.SetObserver](#engine-set-observer) |
 | **Queue** | [Adapter.Register](#adapter-register) · [Adapter.DispatchDue](#adapter-dispatch-due) |
 | **Test** | [Harness.Start](#harness-start) · [Harness.Travel](#harness-travel) · [StartRecorder.Start](#start-recorder-start) · [StartRecorder.Starts](#start-recorder-starts) |
 | **Temporal operations** | [ListExecutions](#list-executions) · [InspectExecution](#inspect-execution) · [ResetFailedExecution](#reset-failed-execution) |
@@ -341,10 +341,20 @@ Remove saved payloads and checkpoints after the export finishes. The run ID and 
 
 #### Engine.Prune
 
-Remove workflow data from up to 100 runs that finished at least 24 hours ago. Use this call in a scheduled cleanup.
+Remove workflow data from up to 100 runs that finished at least 24 hours ago. This call stops at the first error.
 
 ```go
 {{ snippet "prune-runs" "Prune" }}
+```
+
+<a name="engine-prune-page"></a>
+
+#### Engine.PrunePage
+
+Keep scheduled cleanup moving past unreadable runs. Report skipped IDs and pass `page.Next` into the next call with the same cutoff until the cursor is zero.
+
+```go
+{{ snippet "prune-page" "PrunePage" }}
 ```
 
 <a name="engine-set-observer"></a>

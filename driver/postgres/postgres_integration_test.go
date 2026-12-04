@@ -82,6 +82,7 @@ func TestPostgresIndexedDiscovery(t *testing.T) {
 	assertPostgresIndex(t, db, "workflow_runs_due", statements.Due, int64(40), 10)
 	assertPostgresIndex(t, db, "workflow_runs_due", statements.ScanDueAfter, int64(40), int64(18), int64(18), []byte("run-000018"), 10)
 	assertPostgresIndex(t, db, "workflow_runs_finished", statements.Finished, int64(100), 10)
+	assertPostgresIndex(t, db, "workflow_runs_finished", statements.FinishedAfter, int64(100), int64(66), int64(66), []byte("run-000066"), 10)
 }
 
 // assertPostgresIndex checks the database's plan for the actual store statement.

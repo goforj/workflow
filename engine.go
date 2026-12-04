@@ -311,8 +311,9 @@ func (e *Engine) Signal(ctx context.Context, id, name string, input any) error {
 	})
 }
 
-// Cancel stops an unfinished run and revokes any current worker claim. A step
-// already executing may finish its external work, but it cannot commit progress.
+// Cancel stops an unfinished run and revokes its worker claim. An external call
+// can still complete if cancellation races with or follows the final claim check
+// before the callback. The revocation fences all subsequent worker writes.
 func (e *Engine) Cancel(ctx context.Context, id string) error {
 	return e.change(ctx, id, func(record *Record, state *runState) (bool, error) {
 		switch state.Status {

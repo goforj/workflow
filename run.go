@@ -113,6 +113,11 @@ func (r *Run) step(name, kind string, work func(context.Context) (json.RawMessag
 			if err := r.checkpoint(name, historyEntry{Kind: kind, Active: true}); err != nil {
 				return err
 			}
+			// Cancellation can commit while the reservation's acknowledgement is in flight.
+			if _, err := r.loadClaim(); err != nil {
+				r.storeErr = err
+				return err
+			}
 		}
 		raw, err := r.runStep(name, retry, work)
 		if err != nil {
@@ -131,10 +136,13 @@ func (r *Run) step(name, kind string, work func(context.Context) (json.RawMessag
 	return nil
 }
 
-// runStep checks the context before accepting a result from code that returned late.
+// runStep checks the attempt context around the callback.
 func (r *Run) runStep(name string, retry stepRetry, work func(context.Context) (json.RawMessage, error)) (raw json.RawMessage, err error) {
 	ctx, cancel := r.stepContext(name, retry)
 	defer cancel()
+	if err := r.stepContextError(ctx); err != nil {
+		return nil, err
+	}
 	started := time.Now()
 	returned := false
 	defer func() {
@@ -149,13 +157,19 @@ func (r *Run) runStep(name string, retry stepRetry, work func(context.Context) (
 	}()
 	raw, err = work(ctx)
 	returned = true
-	if ctx.Err() != nil {
-		if r.ctx.Err() == nil {
-			return nil, errAttemptDeadline
-		}
-		return nil, ctx.Err()
+	if err := r.stepContextError(ctx); err != nil {
+		return nil, err
 	}
 	return raw, err
+}
+
+// stepContextError distinguishes a spent attempt from interruption of the whole advance.
+func (r *Run) stepContextError(ctx context.Context) error {
+	err := ctx.Err()
+	if err != nil && r.ctx.Err() == nil {
+		return errAttemptDeadline
+	}
+	return err
 }
 
 // wait records the original deadline so a replay cannot extend the wait.
@@ -259,6 +273,11 @@ func (r *Run) operationState(name string) (runState, error) {
 		}
 		return r.initial, nil
 	}
+	return r.loadClaim()
+}
+
+// loadClaim reads the current claim so new work uses the latest committed ownership.
+func (r *Run) loadClaim() (runState, error) {
 	record, state, err := r.engine.load(r.ctx, r.id)
 	if err != nil {
 		return runState{}, err
