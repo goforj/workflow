@@ -96,7 +96,7 @@ func TestInvalidQueuePayloads(t *testing.T) {
 	require(t, transport.StartWorkers(ctx), nil)
 	defer func() { require(t, transport.Shutdown(ctx), nil) }()
 	for _, payload := range []any{false, advancePayload{}} {
-		_, err := transport.WithContext(ctx).Dispatch(queue.NewJob("workflow:advance").Payload(payload))
+		_, err := transport.Dispatch(ctx, queue.NewJob("workflow:advance").Payload(payload))
 		if err == nil {
 			t.Fatal("invalid job accepted by synchronous worker")
 		}
@@ -121,7 +121,7 @@ func TestPublisherKeepsCallerRouting(t *testing.T) {
 			t.Fatalf("unexpected workflow publication for job %q", job.Type)
 		}
 		publishes++
-		_, err := worker.WithContext(got).Dispatch(job.OnQueue("custom"))
+		_, err := worker.Dispatch(got, job.OnQueue("custom"))
 		return err
 	})
 	require(t, err, nil)

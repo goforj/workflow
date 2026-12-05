@@ -38,7 +38,7 @@ func approveExpense(run *workflow.Run, expenseID string) (string, error) {
 From the repository root, run the SQLite approval with Go 1.26 or newer.
 
 ```sh
-go -C examples run ./approval
+go -C examples/quickstart run ./approval
 ```
 
 The demo requests one review, reopens the database with a fresh worker, and prints `EXP-42: approved`. [Install in a Go app](examples#install-in-a-go-app) · [Examples](examples)
@@ -59,7 +59,7 @@ The demo requests one review, reopens the database with a fresh worker, and prin
 </tbody>
 </table>
 
-Use `NewWorker` for database polling or send due runs through GoForj Queue. [Store setup](docs/runtime.md#storage) · [Database workers](docs/runtime.md#run-a-database-worker) · [Queue scheduling](docs/runtime.md#scheduling-and-recovery)
+Use `NewWorker` for database polling or send due runs through GoForj Queue. The Queue adapter requires Go 1.27 or newer. [Store setup](docs/runtime.md#storage) · [Database workers](docs/runtime.md#run-a-database-worker) · [Queue scheduling](docs/runtime.md#scheduling-and-recovery)
 
 ## Temporal
 

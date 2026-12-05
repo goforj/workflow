@@ -102,7 +102,7 @@ func TestQueueRecoversSQLiteWorkflow(t *testing.T) {
 	now = now.Add(queueadapter.DefaultRedeliveryDelay)
 	// Rediscover the due run, then deliver the late original job.
 	requireRecovery(t, worker.DispatchDue(ctx, 1))
-	_, err = transport.WithContext(ctx).Dispatch(missed)
+	_, err = transport.Dispatch(ctx, missed)
 	requireRecovery(t, err)
 	waiting, err := producer.Inspect(ctx, runID)
 	requireRecovery(t, err)

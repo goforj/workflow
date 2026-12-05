@@ -2,10 +2,10 @@ github.com/dustin/go-humanize v1.1.0 h1:dbKTrvD0klcbBV/h4AWJdMuZogJACoMlvWIWZ5b2
 github.com/dustin/go-humanize v1.1.0/go.mod h1:hc1CvRkJMsgxqjmjMQF3QNRAZBwY8AXBAzKYoSX9sFI=
 github.com/facebookgo/clock v0.0.0-20150410010913-600d898af40a h1:yDWHCSQ40h88yih2JAcL6Ls/kVkSE8GFACTGVnMPruw=
 github.com/facebookgo/clock v0.0.0-20150410010913-600d898af40a/go.mod h1:7Ga40egUymuWXxAe151lTNnCv97MddSOVsjpPPkityA=
-github.com/goforj/queue v0.3.2 h1:vv6Y3PnWKFZMJonODdbnz9AbtAzTLWwJY8x3ed9qJGw=
-github.com/goforj/queue v0.3.2/go.mod h1:EdTcUc6XKNdSG4hjyZuCwAanCBjdYrhhu35JuyGOyyA=
-github.com/goforj/queue/driver/temporalqueue v0.3.2 h1:AFrsK8AlO+TusZC1t2N4YCBrsVmDz/P0KMqf9VaFeJs=
-github.com/goforj/queue/driver/temporalqueue v0.3.2/go.mod h1:1JF/OOgBAfD84WyrXUuixFVWNe7G0sPIUQEY7mkjYL8=
+github.com/goforj/queue v0.4.1 h1:PL2Aq58CNwhlaosI5j2Niccpj9r5pzA0YDEk5dswNHM=
+github.com/goforj/queue v0.4.1/go.mod h1:EdTcUc6XKNdSG4hjyZuCwAanCBjdYrhhu35JuyGOyyA=
+github.com/goforj/queue/driver/temporalqueue v0.4.1 h1:HaRywAXxM01DCEjhNgy+Nkp2v1rIPLJVrNAUJ/tgdzY=
+github.com/goforj/queue/driver/temporalqueue v0.4.1/go.mod h1:zC8c2QIK6hhQ9EeF/Nl1y+2IqwpC8FkA8FpxIx51B9c=
 github.com/gogo/protobuf v1.3.2 h1:Ov1cvc58UF3b5XjBnZv7+opcTcQFZebYjWzi34vdm4Q=
 github.com/gogo/protobuf v1.3.2/go.mod h1:P1XiOD3dCwIKUDQYPy72D8LYyHL2YPYrpS2s69NZV8Q=
 github.com/golang/mock v1.6.0 h1:ErTB+efbowRARo13NNdxyJji2egdxLGQhRaY+DUumQc=

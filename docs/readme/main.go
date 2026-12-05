@@ -27,7 +27,7 @@ func main() {
 func generate(root string, check bool) error {
 	regions := make(map[string]string)
 	for _, name := range []string{
-		"/examples/approval/main.go",
+		"/examples/quickstart/approval/main.go",
 		"/examples/quickstart/main.go",
 		"/examples/database/approval.go",
 		"/examples/database/worker.go",

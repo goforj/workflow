@@ -80,7 +80,7 @@ func TestQueueWorkerHostsWorkflows(t *testing.T) {
 	input := report{ID: "R-42"}
 	workflowID := input.ID + ":approval:" + rand.Text()
 	must(t, runs.Start(ctx, workflowID, "reports.review.v1", input))
-	_, err = q.WithContext(ctx).Dispatch(queue.NewJob("report:audit").Payload(input))
+	_, err = q.Dispatch(ctx, queue.NewJob("report:audit").Payload(input))
 	must(t, err)
 	select {
 	case id := <-received:

@@ -9,15 +9,15 @@ Run these commands from the repository root with Go 1.26 or newer.
 Run an expense approval in memory. It waits for a review decision, then resumes when you send a signal and returns the decision. [Go source](quickstart/main.go)
 
 ```sh
-go -C examples run ./quickstart
+go -C examples/quickstart run .
 ```
 
 ### Resume an approval from SQLite
 
-Run a worker until the approval waits for a decision. Reopen the database and let a replacement worker resume after the decision arrives. [Go source](approval/main.go)
+Run a worker until the approval waits for a decision. Reopen the database and let a replacement worker resume after the decision arrives. [Go source](quickstart/approval/main.go)
 
 ```sh
-go -C examples run ./approval
+go -C examples/quickstart run ./approval
 ```
 
 The in-memory quickstart calls `Advance` directly. The SQLite quickstart uses `NewWorker` to advance due runs automatically. [Database worker setup](../docs/runtime.md#run-a-database-worker)
@@ -30,9 +30,11 @@ While the repository is private, include `github.com/goforj/workflow` in `GOPRIV
 go get github.com/goforj/workflow github.com/goforj/workflow/driver/sqlite
 ```
 
-Use the same typed definition in the producer and worker. Open the shared SQLite file in each process, register the message schemas on the producer, and register the handler on the worker before running `NewWorker`. Use the same setup with a shared PostgreSQL or MySQL store for workers on multiple hosts. [SQLite approval](approval/main.go) · [Split producer and worker](#split-the-producer-and-worker) · [SQL setup](../docs/runtime.md#storage)
+Use the same typed definition in the producer and worker. Open the shared SQLite file in each process, register the message schemas on the producer, and register the handler on the worker before running `NewWorker`. Use the same setup with a shared PostgreSQL or MySQL store for workers on multiple hosts. [SQLite approval](quickstart/approval/main.go) · [Split producer and worker](#split-the-producer-and-worker) · [SQL setup](../docs/runtime.md#storage)
 
 ## More examples
+
+Use Go 1.27 or newer for the programs and tests in the shared examples module.
 
 ### Split the producer and worker
 

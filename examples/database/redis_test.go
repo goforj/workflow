@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"os/exec"
@@ -13,16 +14,18 @@ import (
 	"github.com/goforj/queue/driver/redisqueue"
 	"github.com/goforj/workflow"
 	"github.com/goforj/workflow/adapter/queue"
+	"github.com/hibiken/asynq"
 )
 
 // TestRedisPublicationAndRedelivery exercises both queued work and missed publication across broker restarts.
 func TestRedisPublicationAndRedelivery(t *testing.T) {
-	container, addr := os.Getenv("WORKFLOW_TEST_REDIS_CONTAINER"), os.Getenv("WORKFLOW_TEST_REDIS_ADDR")
-	if container == "" || addr == "" {
+	container := os.Getenv("WORKFLOW_TEST_REDIS_CONTAINER")
+	if container == "" {
 		t.Skip("run make test-redis for the disposable Redis broker")
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	defer cancel()
+	addr := redisAddress(t, ctx, container)
 	var notices, exports atomic.Int64
 	actions := approval{
 		notify: func(context.Context, string) error { notices.Add(1); return nil },
@@ -78,10 +81,81 @@ func TestRedisPublicationAndRedelivery(t *testing.T) {
 	}
 }
 
+// TestRedisLegacyWorkflowDelivery guards legacy wire compatibility and trace restoration during rollout.
+func TestRedisLegacyWorkflowDelivery(t *testing.T) {
+	container := os.Getenv("WORKFLOW_TEST_REDIS_CONTAINER")
+	if container == "" {
+		t.Skip("run make test-redis for the disposable Redis broker")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	addr := redisAddress(t, ctx, container)
+	var trace atomic.Value
+	actions := approval{
+		notify: func(ctx context.Context, _ string) error {
+			value, _ := ctx.Value(rolloutTraceKey{}).(string)
+			trace.Store(value)
+			return nil
+		},
+	}
+	db := testDatabase(t, "sqlite")
+	producer := queueEngine(t, db, workflow.Config{}, actions, true)
+	const id = "expense-legacy"
+	_, err := expenseApproval.Start(ctx, producer, id, id)
+	require(t, err, nil)
+
+	propagation := queue.WithContextPropagator(rolloutTracePropagator{})
+	scheduler := redisScheduler(t, addr, producer, queue.WithLegacyDirectEnvelope(), propagation)
+	const traceID = "legacy-approval"
+	dispatchCtx := context.WithValue(ctx, rolloutTraceKey{}, traceID)
+	require(t, scheduler.DispatchDue(dispatchCtx, 1), nil)
+
+	// Old Queue workers subscribe to the physical bus:job type.
+	inspector := asynq.NewInspector(asynq.RedisClientOpt{Addr: addr})
+	defer func() { require(t, inspector.Close(), nil) }()
+	tasks, err := inspector.ListPendingTasks("default")
+	require(t, err, nil)
+	var delivered bool
+	for _, task := range tasks {
+		if task.Type == "bus:job" && bytes.Contains(task.Payload, []byte(traceID)) {
+			delivered = true
+			break
+		}
+	}
+	if !delivered {
+		t.Fatal("legacy workflow delivery with trace metadata is missing from Redis")
+	}
+
+	worker := queueEngine(t, db, workflow.Config{}, actions, false)
+	transport := startRedisWorker(t, ctx, addr, worker, propagation)
+	defer stopTransport(t, transport)
+	awaitRun(t, ctx, producer, id, workflow.Waiting, "first review")
+	if got := trace.Load(); got != traceID {
+		t.Fatalf("notification trace = %v, want %s", got, traceID)
+	}
+}
+
+// rolloutTraceKey keeps the fixture's trace value local to the producer context.
+type rolloutTraceKey struct{}
+
+// rolloutTracePropagator exercises transport propagation without a tracing SDK.
+type rolloutTracePropagator struct{}
+
+// Inject transfers the trace value through Queue delivery metadata.
+func (rolloutTracePropagator) Inject(ctx context.Context) map[string]string {
+	trace, _ := ctx.Value(rolloutTraceKey{}).(string)
+	return map[string]string{"trace": trace}
+}
+
+// Extract restores the trace while retaining the worker's context.
+func (rolloutTracePropagator) Extract(ctx context.Context, headers map[string]string) context.Context {
+	return context.WithValue(ctx, rolloutTraceKey{}, headers["trace"])
+}
+
 // redisScheduler routes an adapter's jobs explicitly to the broker queue the worker polls.
-func redisScheduler(t *testing.T, addr string, producer *workflow.Engine) *queueadapter.Adapter {
+func redisScheduler(t *testing.T, addr string, producer *workflow.Engine, options ...queue.Option) *queueadapter.Adapter {
 	t.Helper()
-	publisher, err := redisqueue.New(addr)
+	publisher, err := redisqueue.New(addr, options...)
 	require(t, err, nil)
 	t.Cleanup(func() { stopTransport(t, publisher) })
 	adapter, err := queueadapter.New(producer, publisher, "expense:advance")
@@ -89,7 +163,7 @@ func redisScheduler(t *testing.T, addr string, producer *workflow.Engine) *queue
 	adapter, err = adapter.WithRedeliveryDelay(time.Second)
 	require(t, err, nil)
 	adapter, err = adapter.WithPublisher(func(ctx context.Context, job queue.Job) error {
-		_, err := publisher.WithContext(ctx).Dispatch(job.OnQueue("default"))
+		_, err := publisher.Dispatch(ctx, job.OnQueue("default"))
 		return err
 	})
 	require(t, err, nil)
@@ -97,9 +171,10 @@ func redisScheduler(t *testing.T, addr string, producer *workflow.Engine) *queue
 }
 
 // startRedisWorker consumes messages through the released Redis driver and Workflow adapter.
-func startRedisWorker(t *testing.T, ctx context.Context, addr string, engine *workflow.Engine) *queue.Queue {
+func startRedisWorker(t *testing.T, ctx context.Context, addr string, engine *workflow.Engine, options ...queue.Option) *queue.Queue {
 	t.Helper()
-	transport, err := redisqueue.New(addr, queue.WithWorkers(1))
+	options = append([]queue.Option{queue.WithWorkers(1)}, options...)
+	transport, err := redisqueue.New(addr, options...)
 	require(t, err, nil)
 	consumer, err := queueadapter.New(engine, transport, "expense:advance")
 	require(t, err, nil)
@@ -135,9 +210,7 @@ func startRedis(t *testing.T, ctx context.Context, container string) string {
 	for {
 		output, err := exec.CommandContext(ctx, "docker", "exec", container, "redis-cli", "ping").Output()
 		if err == nil && strings.TrimSpace(string(output)) == "PONG" {
-			output, err = exec.CommandContext(ctx, "docker", "port", container, "6379/tcp").Output()
-			require(t, err, nil)
-			return strings.TrimSpace(string(output))
+			return redisAddress(t, ctx, container)
 		}
 		select {
 		case <-ctx.Done():
@@ -145,4 +218,12 @@ func startRedis(t *testing.T, ctx context.Context, container string) string {
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
+}
+
+// redisAddress resolves the current port because Docker can reassign it on restart.
+func redisAddress(t *testing.T, ctx context.Context, container string) string {
+	t.Helper()
+	output, err := exec.CommandContext(ctx, "docker", "port", container, "6379/tcp").Output()
+	require(t, err, nil)
+	return strings.TrimSpace(string(output))
 }

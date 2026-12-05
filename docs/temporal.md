@@ -64,6 +64,6 @@ See the [runnable recovery example](../examples/temporal/approval/recover.go) fo
 
 ## Share a Queue worker
 
-With the [GoForj Queue Temporal driver](https://github.com/goforj/queue/blob/v0.3.2/docs/temporal.md), register the native workflow and activities in the queue's `Config.Register` callback. Obtain its client with `temporalqueue.Client(q)` and the workflow task queue with `temporalqueue.WorkerRouting(q)`. Pass the borrowed client and `routing.WorkflowTaskQueue` to `temporal.New`. Let the Queue resource shut down its SDK client and workers.
+With the [GoForj Queue Temporal driver](https://github.com/goforj/queue/blob/v0.4.1/docs/temporal.md), register the native workflow and activities in the queue's `Config.Register` callback. Obtain its client with `temporalqueue.Client(q)` and the workflow task queue with `temporalqueue.WorkerRouting(q)`. Pass the borrowed client and `routing.WorkflowTaskQueue` to `temporal.New`. Let the Queue resource shut down its SDK client and workers.
 
 The real-service tests start a native approval, wait for Temporal to commit the approval timer, and kill the worker. A decision arrives while the worker is down. The replacement worker returns the approval result and preserves the completed notification activity. The suite also exercises pending and exhausted attempts, and discovers the failed approvals through filtered, paginated Visibility reads. A separate compatibility test runs an ordinary Queue job and a native workflow through one released Queue worker.

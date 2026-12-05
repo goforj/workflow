@@ -18,5 +18,5 @@ until [ "$(docker exec "$redis" redis-cli ping 2>/dev/null)" = PONG ]; do
 	fi
 done
 docker exec "$redis" redis-server --version
-export WORKFLOW_TEST_REDIS_CONTAINER="$redis" WORKFLOW_TEST_REDIS_ADDR="$(docker port "$redis" 6379/tcp)"
-go -C examples test -race -count=1 -run '^TestRedisPublicationAndRedelivery$' ./database
+export WORKFLOW_TEST_REDIS_CONTAINER="$redis"
+go -C examples test -race -count=1 -run '^TestRedis(PublicationAndRedelivery|LegacyWorkflowDelivery)$' ./database

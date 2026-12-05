@@ -122,7 +122,7 @@ func TestDatabaseQueueRecovery(t *testing.T) {
 			base = base.Add(queueadapter.DefaultRedeliveryDelay)
 			require(t, adapter.DispatchDue(ctx, 1), nil)
 			awaitRun(t, ctx, producer, id, workflow.Waiting, "second review")
-			_, err = transport.WithContext(ctx).Dispatch(withheld[0])
+			_, err = transport.Dispatch(ctx, withheld[0])
 			require(t, err, nil)
 			require(t, reviews.Send(ctx, producer, id, "review-2", "Alex"), nil)
 			require(t, adapter.DispatchDue(ctx, 1), nil)
@@ -219,14 +219,14 @@ func TestDatabaseQueueClaimRace(t *testing.T) {
 			scheduler, err = scheduler.WithPublisher(func(ctx context.Context, job queue.Job) error {
 				delivery = job
 				store.beforeClaim = func() error { return review.Send(ctx, producer, id, "review-1", "approved") }
-				_, err := transport.WithContext(ctx).Dispatch(job)
+				_, err := transport.Dispatch(ctx, job)
 				return err
 			})
 			require(t, err, nil)
 			require(t, scheduler.DispatchDue(ctx, 1), nil)
 			result, err := approve.Result(ctx, producer, id)
 			require(t, err, nil)
-			_, err = transport.WithContext(ctx).Dispatch(delivery)
+			_, err = transport.Dispatch(ctx, delivery)
 			require(t, err, nil)
 			if result != "approved" || calls != 1 {
 				t.Fatalf("result = %q, handler calls = %d", result, calls)

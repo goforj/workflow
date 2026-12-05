@@ -39,7 +39,7 @@ func New(engine *workflow.Engine, q *queue.Queue, jobType string) (*Adapter, err
 	return &Adapter{
 		engine: engine, queue: q, jobType: jobType, redeliveryDelay: DefaultRedeliveryDelay,
 		publish: func(ctx context.Context, job queue.Job) error {
-			_, err := q.WithContext(ctx).Dispatch(job)
+			_, err := q.Dispatch(ctx, job)
 			return err
 		},
 	}, nil

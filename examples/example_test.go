@@ -14,9 +14,13 @@ import (
 
 // TestExamples executes the canonical example programs and checks their output.
 func TestExamples(t *testing.T) {
-	files, err := filepath.Glob("*/main.go")
-	if err != nil || len(files) == 0 {
-		t.Fatalf("find examples: %v", err)
+	var files []string
+	for _, pattern := range []string{"*/main.go", "quickstart/*/main.go"} {
+		matched, err := filepath.Glob(pattern)
+		if err != nil || len(matched) == 0 {
+			t.Fatalf("find examples matching %s: %v", pattern, err)
+		}
+		files = append(files, matched...)
 	}
 	for _, filename := range files {
 		t.Run(filepath.Dir(filename), func(t *testing.T) {
@@ -41,8 +45,9 @@ func TestExamples(t *testing.T) {
 			if raceEnabled {
 				args = append(args, "-race")
 			}
-			args = append(args, "./"+filepath.Dir(filename))
+			args = append(args, ".")
 			cmd := exec.CommandContext(ctx, "go", args...)
+			cmd.Dir = filepath.Dir(filename)
 			var stderr bytes.Buffer
 			cmd.Stderr = &stderr
 			output, err := cmd.Output()

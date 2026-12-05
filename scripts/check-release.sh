@@ -64,7 +64,10 @@ for composition in core sqlite postgres mysql queue temporal combined; do
 	mkdir "$target/$composition"
 	cd "$target/$composition"
 	go mod init "example.com/workflow-release-check/$composition"
-	go mod edit -go=1.26.0
+	case "$composition" in
+		queue|combined) go mod edit -go=1.27.0 ;;
+		*) go mod edit -go=1.26.0 ;;
+	esac
 	case "$composition" in
 		core)
 			go mod edit -require="github.com/goforj/workflow@$version"
@@ -72,7 +75,7 @@ for composition in core sqlite postgres mysql queue temporal combined; do
 			;;
 		sqlite)
 			go mod edit -require="github.com/goforj/workflow/driver/sqlite@$version"
-			cp "$repo_root/examples/approval/main.go" main.go
+			cp "$repo_root/examples/quickstart/approval/main.go" main.go
 			;;
 		postgres|mysql)
 			go mod edit -require="github.com/goforj/workflow/driver/$composition@$version"
@@ -93,7 +96,7 @@ for composition in core sqlite postgres mysql queue temporal combined; do
 				-require="github.com/goforj/workflow/adapter/queue@$version" \
 				-require="github.com/goforj/workflow/driver/temporal@$version"
 			mkdir approval database queue temporal
-			cp "$repo_root/examples/approval/main.go" approval/main.go
+			cp "$repo_root/examples/quickstart/approval/main.go" approval/main.go
 			copy_database_example database/
 			cp "$repo_root/examples/queue/main.go" queue/main.go
 			copy_temporal_example temporal/
