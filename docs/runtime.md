@@ -16,9 +16,11 @@ The store atomically commits the next deadline and run state. A parked timer kee
 
 Use an `Inbox[T]` for several messages sent to the same run. Each send has an application-owned message ID. Repeating an ID with the same encoded value succeeds until purge. A different value for an existing ID returns `ErrConflict`. `Inbox.Next` reads messages in commit order and parks when the inbox is empty. Give every read its own checkpoint name, including reads inside loops. The cursor and checkpoint commit together, so replay reuses the original message. Use `NextWithin` to persist a deadline and the choice between a message and a timeout. A message received at or after that deadline stays available to a later read. The read deadline begins when the worker first reaches its checkpoint. The stored deadline applies on replay. Keep existing reads in order when deploying changes to a workflow with runs in flight. Each run holds up to 128 messages across its inboxes, including messages read earlier. Use native Temporal messaging and Continue-As-New for streams that need multiple run histories.
 
-Call `RegisterMessages` with the definition name and every accepted signal or inbox `Schema()` on each embedded producer. Producers can register schemas without registering a handler. The engine rejects undeclared message names and incompatible JSON before storing a new delivery. A new `null` payload requires a pointer, map, slice, interface, or a custom JSON decoder that accepts it. Send `false` explicitly for a boolean decision. Earlier accepted deliveries can still be reconciled with the original payload and ID. Keep the same contract across producers that share a store. For an incompatible payload change, use a versioned name and keep the older reader for runs already waiting. [SQLite setup](../examples/approval/main.go)
+Call `RegisterMessages` with the definition name and every accepted signal or inbox `Schema()` on each embedded producer. Producers can register schemas without registering a handler. The engine rejects undeclared message names and incompatible JSON before storing a new delivery. A `null` payload requires a pointer, map, slice, interface, or a custom JSON decoder that accepts it. This rule applies to new deliveries, saved deliveries, and replay checks. Send `false` explicitly for a boolean decision. Earlier accepted deliveries can still be reconciled with the original payload and ID. For an incompatible payload change, use a versioned name and keep the older reader for runs already waiting. If an older producer saved `null` for a scalar reader, deploy a reader that accepts the nullable type and maps the missing value to an explicit outcome before retrying. [SQLite setup](../examples/approval/main.go)
 
 With the GoForj Queue adapter, call `Register` before starting workers and schedule `DispatchDue` periodically. Run `go -C examples run ./queue` from the repository root to try it. [Queue worker example](../examples/queue/main.go)
+
+When Queue worker pools share a store and handle different definitions, use a job type for each pool. Call `WithDefinitions("finance.v1")` on the scheduler for the finance pool so it reserves only that definition. Include every definition workers on that route register. Apply the filter on every scheduler sharing the store. A scheduler can read definitions from the stored runs without registering their handlers. This path requires a store that implements `DueScanner`.
 
 The Queue adapter reserves a publication attempt in the workflow store before submitting a due run ID. Schedulers using the same store share the reservation. If a publication is missed or its acknowledgement is lost, a subsequent scan can retry after 30 seconds by default. Use `WithRedeliveryDelay` on each scheduler to choose a window that fits your queue latency and recovery needs. Keep scans running while a queue has a backlog. If a queued job arrives after its window and a second job was published, the worker claims the stored record before running it so duplicate deliveries are safe.
 
@@ -27,6 +29,8 @@ A publication reservation leaves the workflow deadline available to direct worke
 If a message changes the run between the worker's read and claim, the worker rereads the run and retries while it is still due. Claim acquisition is bounded by the caller's context and the configured lease duration. If another worker already has the lease, the duplicate delivery returns without running the handler.
 
 Use `NewWorker` for polling, bounded concurrency, backoff, and graceful shutdown. Applications with a scheduler can use `Engine.ListDue` for a bounded scan with the memory and SQL stores. Set `RegisteredOnly` for a worker that advances its own runs. Report `Skipped` entries and follow `Next` even if `Runs` is empty. A zero `Next` ends the scan. Start the next polling cycle with a fresh cursor so runs that become due during a scan are picked up. `ErrStateVersion` identifies a run written by a newer engine. The Queue adapter remembers the cursor between calls, reports unreadable rows, and continues through later batches. Custom stores can implement `DueScanner` to support this path. `Engine.Due` remains available for raw scheduled IDs.
+
+The database worker gives each scan the shorter of five seconds and the lease. A timed-out scan reports a poll error and retries after backoff. `PollMin` and `PollMax` control the delay between scans. Call Queue `DispatchDue` with a context deadline that fits your scheduler's run interval.
 
 On shutdown, `Worker.Run` stops admitting runs and gives active advances `WorkerConfig.DrainTimeout` to finish. The default is one lease. If the deadline expires, the worker cancels the remaining advance contexts and returns `ErrDrainTimeout`. Go callbacks can outlive a canceled context. Treat a drain timeout as a process shutdown failure and let the supervisor replace the worker. Another worker can recover unfinished runs after their leases expire. Set the supervisor's grace period longer than the drain budget and use the supplied context for external calls.
 
@@ -79,22 +83,36 @@ The saved result is `Approved by Priya, then Alex`. The worker runs up to four a
 
 ## Diagnose a waiting or failed run
 
-Run `go -C examples run ./database diagnose EXP-42` with the database environment used by the worker. Identify the definition and revision, then inspect the wait or most recent failed checkpoint. A recent wait can be expected. An overdue wait means its current wake-up deadline has passed. A running record's due time is its lease expiry. Check the worker registration, poll errors, Queue delivery if enabled, and the matching application logs for the saved run ID.
+Use the same database environment as the worker. If you know the ID of the stuck approval, start with `diagnose`. Use `list` when you need to find failed runs.
 
-For a failed step, repair the dependency and pass the reviewed revision and a new command ID to `go -C examples run ./database retry EXP-42 REVISION COMMAND_ID`. The command will reject a newer failure. Check the status after the next advance and read the result after completion. For a replay mismatch, restore the compatible worker first. If diagnosis names an incompatible message, use a reader that decodes its original payload and converts it deterministically. Check replay before retrying. For repeated lease expiry, check dependency timeouts, worker exits, and clock synchronization.
+```sh
+go -C examples run ./database list -status failed -limit 50
+go -C examples run ./database diagnose EXP-42
+```
+
+Read the definition, revision, and checkpoint shown by `diagnose`. A waiting run can have a future deadline or be waiting for a message. An overdue run needs a worker. Check that the definition is registered on the destination worker and review poll or delivery errors for that run ID. A running record's due time is its lease expiry.
+
+For a failed step, fix the underlying error before retrying. Substitute the reviewed revision and a new command ID in the `retry` command. If a different revision failed in the meantime, diagnose it before issuing another retry. For a replay mismatch, restore a compatible reader and run `check-replay` before retrying. For repeated lease expiry, check dependency timeouts, worker exits, and clock synchronization.
+
+```sh
+go -C examples run ./database retry EXP-42 REVISION COMMAND_ID
+go -C examples run ./database inspect EXP-42
+go -C examples run ./database result EXP-42
+```
+
+Read the result once `inspect` shows `completed`.
 
 The database example has commands for one page of listing, cancellation, retention, and replay checks. Use the same database environment as the worker. Review the run ID before canceling it, and choose the cutoff and batch size that match your retention policy.
 
 ```sh
-go -C examples run ./database list -status failed -limit 50
 go -C examples run ./database cancel EXP-42
 go -C examples run ./database prune 2026-12-01T00:00:00Z 100
-go -C examples run ./database check-replay EXP-43
+go -C examples run ./database check-replay EXP-42
 ```
 
 Pass `next_after_id` back as `-after` with the same filters until it is absent. If `prune` prints a `Next cursor` line, pass the value as the argument after the limit and keep the cutoff fixed. Continue either scan even if the page only contains skipped records. Run `check-replay` with the candidate worker's registrations for representative waiting runs before deployment.
 
-The example counts worker polls, due candidates, failed runs, missing definitions, lease losses, and admission lag. It logs run IDs and revisions with errors and prints its counters when the worker drains. The Queue example counts failed dispatch scans. Export the counters through your application's private metrics listener or collect them with your existing logger. Track typed replay failures and aged due runs by definition when setting alerts. [Worker telemetry](../examples/database/worker.go) · [Queue scheduler](../examples/queue/main.go)
+The examples report worker and dispatch errors. Track the age of the oldest due run so you can detect stalled admission even while no run starts. Use a separate, deadline-bounded `ListDue` scan, read the first eligible deadline, and alert on scan errors as well as excess age. Record run IDs in logs and use definition names for metrics. [Worker telemetry](../examples/database/worker.go) · [Queue scheduler](../examples/queue/main.go)
 
 ## Deploy workflow changes
 
@@ -129,7 +147,7 @@ Take a consistent database backup that includes the Workflow tables. For bare-da
 
 The intake example authenticates review delivery separately. If a review request loses its acknowledgement, send it again with the same run ID, message ID, and decision. The test opens independent producer and worker connections and checks that the approval completes and records one review request. [Producer and worker example](../examples/README.md#split-the-producer-and-worker)
 
-Workflow encodes inputs, results, and signal values as JSON. Each value can contain up to 16 KiB of encoded data. Each run can retain 128 named operations and 128 signals. Keep sensitive business data in the application database and pass its identifiers into the workflow. The application authorizes each request, keeps secrets outside workflow state, and owns access control for result, signal, and retry endpoints.
+Workflow encodes inputs, results, and signal values as JSON. Each value can contain up to 16 KiB of encoded data. Each run can retain 128 named operations and 128 signals. Each checkpoint writes the current run state, so large values increase write volume even after their steps finish. Pass identifiers for large or sensitive data and keep the data in the application database. The application authorizes each request and owns access control for result, signal, and retry endpoints.
 
 Use `Engine.Purge` to remove a finished run's input, result, messages, and checkpoints. The run stays visible in listings with its original status, and `Start`, `Result`, and `Retry` return `ErrPurged` for its reserved ID. Purging a failed run gives up its checkpoints and retry eligibility. Keep failed checkpoints until your operational recovery window ends. Apply your payload retention policy to database pages, WAL files, and backups. Permanent ID reservations survive purge and are part of capacity planning.
 

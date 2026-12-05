@@ -34,7 +34,7 @@ GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org \
   make release-check VERSION=v0.1.0
 ```
 
-The release check runs the core alone, each optional module independently, and all optional modules together. It verifies selected Workflow versions and rejects replacements. The clean consumers compile the Temporal approval program, and the real-service check runs it.
+For a private candidate, run the same check with `GOPRIVATE` set for `github.com/goforj/workflow` and Git credentials that can read the repository. The release check runs the core alone, each optional module independently, and all optional modules together. It verifies selected Workflow versions and rejects replacements. The clean consumers compile the Temporal approval program, and the real-service check runs it.
 
 Run the same consumer check on a commit before publishing. The candidate target archives the committed module contents into a temporary Go module proxy and checks them in a fresh module cache. Workflow module checksums for the candidate come from that archive, and public dependencies still use the public proxy and checksum database.
 

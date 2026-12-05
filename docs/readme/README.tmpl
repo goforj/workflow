@@ -20,7 +20,13 @@ Request a review in a named step, then wait for a typed decision. The worker sav
 {{ snippet "approval-handler" "Do" "Await" }}
 ```
 
-The SQLite quickstart runs a worker, reopens the database, and resumes the approval without sending another review request. [Runnable quickstarts](examples#quick-start)
+From the repository root, run the SQLite approval with Go 1.26 or newer.
+
+```sh
+go -C examples run ./approval
+```
+
+The demo requests one review, reopens the database with a fresh worker, and prints `EXP-42: approved`. [Install in a Go app](examples#install-in-a-go-app) · [Examples](examples)
 
 <a name="stores-and-workers"></a>
 
