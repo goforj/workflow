@@ -4,10 +4,10 @@ go 1.26.0
 
 require (
 	github.com/go-sql-driver/mysql v1.10.2
-	github.com/goforj/workflow v0.1.0
-	github.com/goforj/workflow/driver/mysql v0.1.0
-	github.com/goforj/workflow/driver/postgres v0.1.0
-	github.com/goforj/workflow/driver/sqlite v0.1.0
+	github.com/goforj/workflow v0.1.0-rc.5
+	github.com/goforj/workflow/driver/mysql v0.1.0-rc.5
+	github.com/goforj/workflow/driver/postgres v0.1.0-rc.5
+	github.com/goforj/workflow/driver/sqlite v0.1.0-rc.5
 	github.com/jackc/pgx/v5 v5.13.0
 )
 
@@ -32,7 +32,7 @@ require (
 	github.com/dustin/go-humanize v1.1.0 // indirect
 	github.com/goforj/queue v0.2.2
 	github.com/goforj/queue/driver/redisqueue v0.2.2
-	github.com/goforj/workflow/adapter/queue v0.1.0
+	github.com/goforj/workflow/adapter/queue v0.1.0-rc.5
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/mattn/go-isatty v0.0.24 // indirect
 	github.com/ncruces/go-strftime v1.1.0 // indirect
