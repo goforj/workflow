@@ -333,6 +333,62 @@ func TestDispatchDueFiltersBeforeReservation(t *testing.T) {
 	}
 }
 
+// TestDispatchDueScanLimit finds eligible runs without exceeding the publication limit.
+func TestDispatchDueScanLimit(t *testing.T) {
+	ctx := t.Context()
+	engine, err := workflow.New(workflow.NewMemoryStore(), workflow.Config{
+		Clock: func() time.Time { return time.Unix(100, 0) },
+	})
+	require(t, err, nil)
+	const finance = workflow.Definition[int, int]("finance.v1")
+	const shipping = workflow.Definition[int, int]("shipping.v1")
+	for n := range 400 {
+		_, err = finance.Start(ctx, engine, "finance-"+strconv.Itoa(n), n)
+		require(t, err, nil)
+	}
+	for _, id := range []string{"ship-first", "ship-second"} {
+		_, err = shipping.Start(ctx, engine, id, 0)
+		require(t, err, nil)
+	}
+	transport, err := queue.NewSync()
+	require(t, err, nil)
+	t.Cleanup(func() { require(t, transport.Shutdown(context.WithoutCancel(ctx)), nil) })
+	base, err := New(engine, transport, "shipping:advance")
+	require(t, err, nil)
+	_, err = base.WithScanLimit(0)
+	require(t, err, workflow.ErrInvalid)
+	route, err := base.WithDefinitions(string(shipping))
+	require(t, err, nil)
+
+	var published []string
+	route, err = route.WithPublisher(func(_ context.Context, job queue.Job) error {
+		var payload advancePayload
+		if err := json.Unmarshal(job.PayloadBytes(), &payload); err != nil {
+			return err
+		}
+		published = append(published, payload.RunID)
+		return nil
+	})
+	require(t, err, nil)
+	small, err := route.WithScanLimit(400)
+	require(t, err, nil)
+	require(t, small.DispatchDue(ctx, 50), nil)
+	if len(published) != 0 {
+		t.Fatalf("the scan exceeded its limit: %v", published)
+	}
+
+	wider, err := route.WithScanLimit(500)
+	require(t, err, nil)
+	require(t, wider.DispatchDue(ctx, 1), nil)
+	if !slices.Equal(published, []string{"ship-first"}) {
+		t.Fatalf("first scan published %v", published)
+	}
+	require(t, wider.DispatchDue(ctx, 1), nil)
+	if !slices.Equal(published, []string{"ship-first", "ship-second"}) {
+		t.Fatalf("continuing within the same page published %v", published)
+	}
+}
+
 // TestDispatchDueRequiresPagedStoreForRoutes prevents an unfiltered legacy scan.
 func TestDispatchDueRequiresPagedStoreForRoutes(t *testing.T) {
 	engine, err := workflow.New(struct{ workflow.Store }{workflow.NewMemoryStore()}, workflow.Config{})

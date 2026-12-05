@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -240,12 +241,13 @@ func TestDatabaseQueueRoutesDefinitions(t *testing.T) {
 		t.Run(driver, func(t *testing.T) {
 			ctx := t.Context()
 			db := testDatabase(t, driver)
+			config := workflow.Config{Clock: func() time.Time { return time.Unix(100, 0) }}
 			openEngine := func(migrate bool) *workflow.Engine {
 				t.Helper()
 				store, closeStore, err := db.open(ctx, migrate)
 				require(t, err, nil)
 				t.Cleanup(func() { require(t, closeStore(), nil) })
-				engine, err := workflow.New(store, workflow.Config{})
+				engine, err := workflow.New(store, config)
 				require(t, err, nil)
 				return engine
 			}
@@ -271,14 +273,20 @@ func TestDatabaseQueueRoutesDefinitions(t *testing.T) {
 			}
 			financeScheduler := route(finance, "finance:advance")
 			shippingScheduler := route(shipping, "shipping:advance")
+			shippingScheduler, err = shippingScheduler.WithScanLimit(10)
+			require(t, err, nil)
 			require(t, transport.StartWorkers(ctx), nil)
 			_, err = shipping.Start(ctx, producer, "order-42", "shipped")
 			require(t, err, nil)
 			_, err = finance.Start(ctx, producer, "invoice-42", "paid")
 			require(t, err, nil)
+			for n := range 4 {
+				_, err = finance.Start(ctx, producer, "invoice-50-"+strconv.Itoa(n), "paid")
+				require(t, err, nil)
+			}
 
-			require(t, financeScheduler.DispatchDue(ctx, 10), nil)
-			require(t, shippingScheduler.DispatchDue(ctx, 10), nil)
+			require(t, financeScheduler.DispatchDue(ctx, 1), nil)
+			require(t, shippingScheduler.DispatchDue(ctx, 1), nil)
 			delivery, err := shipping.Result(ctx, producer, "order-42")
 			require(t, err, nil)
 			payment, err := finance.Result(ctx, producer, "invoice-42")

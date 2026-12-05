@@ -25,6 +25,7 @@ type Adapter struct {
 	publish         func(context.Context, queue.Job) error
 	redeliveryDelay time.Duration
 	definitions     map[string]struct{}
+	scanLimit       int
 
 	scanMu sync.Mutex
 	after  workflow.DueCursor
@@ -50,7 +51,9 @@ func (a *Adapter) WithPublisher(publish func(context.Context, queue.Job) error) 
 	if publish == nil {
 		return nil, workflow.ErrInvalid
 	}
-	return a.scheduler(publish, a.redeliveryDelay), nil
+	scheduler := a.scheduler()
+	scheduler.publish = publish
+	return scheduler, nil
 }
 
 // WithRedeliveryDelay returns a copy that waits delay between publication
@@ -59,7 +62,9 @@ func (a *Adapter) WithRedeliveryDelay(delay time.Duration) (*Adapter, error) {
 	if delay <= 0 {
 		return nil, workflow.ErrInvalid
 	}
-	return a.scheduler(a.publish, delay), nil
+	scheduler := a.scheduler()
+	scheduler.redeliveryDelay = delay
+	return scheduler, nil
 }
 
 // WithDefinitions returns a scheduler that reserves runs only for the named
@@ -77,16 +82,29 @@ func (a *Adapter) WithDefinitions(names ...string) (*Adapter, error) {
 		}
 		definitions[name] = struct{}{}
 	}
-	scheduler := a.scheduler(a.publish, a.redeliveryDelay)
+	scheduler := a.scheduler()
 	scheduler.definitions = definitions
 	return scheduler, nil
 }
 
+// WithScanLimit sets the number of due records a scheduler can examine in one
+// DispatchDue call. Use a larger scan limit when a shared store has unrelated
+// runs ahead of a route. The DispatchDue argument still caps publication.
+func (a *Adapter) WithScanLimit(limit int) (*Adapter, error) {
+	if limit < 1 {
+		return nil, workflow.ErrInvalid
+	}
+	scheduler := a.scheduler()
+	scheduler.scanLimit = limit
+	return scheduler, nil
+}
+
 // scheduler copies immutable configuration and starts an independent scan.
-func (a *Adapter) scheduler(publish func(context.Context, queue.Job) error, delay time.Duration) *Adapter {
+func (a *Adapter) scheduler() *Adapter {
 	return &Adapter{
 		engine: a.engine, queue: a.queue, jobType: a.jobType,
-		publish: publish, redeliveryDelay: delay, definitions: a.definitions,
+		publish: a.publish, redeliveryDelay: a.redeliveryDelay,
+		definitions: a.definitions, scanLimit: a.scanLimit,
 	}
 }
 
@@ -108,7 +126,8 @@ type advancePayload struct {
 	RunID string `json:"run_id"`
 }
 
-// DispatchDue examines up to limit due runs and submits those it reserves.
+// DispatchDue submits up to limit due runs. By default it examines up to limit
+// records. WithScanLimit supplies a separate scan budget.
 // With a paged store, the next call continues after the current batch.
 // Call it periodically to recover from missed deliveries.
 func (a *Adapter) DispatchDue(ctx context.Context, limit int) error {
@@ -151,22 +170,31 @@ func (a *Adapter) due(ctx context.Context, limit int) ([]string, []workflow.DueI
 	var ids []string
 	var skipped []workflow.DueIssue
 	after := a.after
-	for remaining := limit; remaining > 0; {
+	remaining := a.scanLimit
+	if remaining == 0 {
+		remaining = limit
+	}
+	for remaining > 0 && len(ids) < limit {
 		page, err := a.engine.ListDue(ctx, workflow.DueOptions{After: after, PageSize: min(remaining, 200)})
 		if errors.Is(err, workflow.ErrUnsupported) && a.definitions == nil {
-			ids, err := a.engine.Due(ctx, limit)
+			ids, err := a.engine.Due(ctx, min(remaining, limit))
 			return ids, nil, err
 		}
 		if err != nil {
 			return nil, nil, err
 		}
-		for _, run := range page.Runs {
+		skipped = append(skipped, page.Skipped...)
+		after = page.Next
+		for i, run := range page.Runs {
 			if _, routed := a.definitions[run.Definition]; a.definitions == nil || routed {
 				ids = append(ids, run.ID)
 			}
+			if len(ids) == limit && i+1 < len(page.Runs) {
+				// Resume within this page so later matches remain eligible.
+				after = workflow.DueCursor{DueAt: run.DueAt, ID: run.ID}
+				break
+			}
 		}
-		skipped = append(skipped, page.Skipped...)
-		after = page.Next
 		if after.DueAt.IsZero() {
 			break
 		}
