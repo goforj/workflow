@@ -8,6 +8,155 @@ import (
 	"time"
 )
 
+// TestReplayRejectsSignalWaitModeChange keeps an in-flight wait on its original policy.
+func TestReplayRejectsSignalWaitModeChange(t *testing.T) {
+	for _, originallyTimed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("timed=%t", originallyTimed), func(t *testing.T) {
+			ctx := t.Context()
+			store := NewMemoryStore()
+			original, now := testEngine(t, store)
+			candidate, err := New(store, Config{Clock: original.now})
+			check(t, err, nil)
+			const approval = Definition[int, bool]("approval.v1")
+			const decision = Signal[bool]("decision")
+			timed := func(run *Run, _ int) (bool, error) {
+				value, _, err := decision.Wait(run, time.Minute)
+				return value, err
+			}
+			indefinite := func(run *Run, _ int) (bool, error) { return decision.Await(run) }
+			before, after := indefinite, timed
+			if originallyTimed {
+				before, after = timed, indefinite
+			}
+			check(t, approval.Register(original, before), nil)
+			check(t, approval.Register(candidate, after), nil)
+			_, err = approval.Start(ctx, original, "run", 0)
+			check(t, err, nil)
+			check(t, original.Advance(ctx, "run"), nil)
+			assertStatus(t, original, "run", Waiting)
+			check(t, candidate.CheckReplay(ctx, "run"), ErrReplay)
+			if originallyTimed {
+				now.Add(int64(time.Minute))
+			} else {
+				check(t, decision.Send(ctx, original, "run", true), nil)
+			}
+			check(t, candidate.Advance(ctx, "run"), nil)
+			if view := assertStatus(t, candidate, "run", Failed); view.Failure != "workflow checkpoint replay mismatch" {
+				t.Fatalf("wait mode failure = %q", view.Failure)
+			}
+			check(t, original.Retry(ctx, "run"), nil)
+			check(t, original.Advance(ctx, "run"), nil)
+			result, err := approval.Result(ctx, original, "run")
+			check(t, err, nil)
+			if result != !originallyTimed {
+				t.Fatalf("original wait result = %t", result)
+			}
+		})
+	}
+}
+
+// TestReplayKeepsSignalDeadlineAcrossDurationChanges preserves compatible wait changes.
+func TestReplayKeepsSignalDeadlineAcrossDurationChanges(t *testing.T) {
+	ctx := t.Context()
+	store := NewMemoryStore()
+	original, now := testEngine(t, store)
+	candidate, err := New(store, Config{Clock: original.now})
+	check(t, err, nil)
+	const approval = Definition[int, bool]("approval.v1")
+	const decision = Signal[bool]("decision")
+	handler := func(timeout time.Duration) func(*Run, int) (bool, error) {
+		return func(run *Run, _ int) (bool, error) {
+			_, received, err := decision.Wait(run, timeout)
+			return received, err
+		}
+	}
+	check(t, approval.Register(original, handler(time.Minute)), nil)
+	check(t, approval.Register(candidate, handler(time.Hour)), nil)
+	_, err = approval.Start(ctx, original, "run", 0)
+	check(t, err, nil)
+	check(t, original.Advance(ctx, "run"), nil)
+	check(t, candidate.CheckReplay(ctx, "run"), nil)
+	now.Add(int64(time.Minute))
+	check(t, candidate.Advance(ctx, "run"), nil)
+	received, err := approval.Result(ctx, candidate, "run")
+	check(t, err, nil)
+	if received {
+		t.Fatal("the original deadline did not time out")
+	}
+}
+
+// TestReplayRejectsNullablePayloadTypeChanges prevents a saved null from becoming a business value.
+func TestReplayRejectsNullablePayloadTypeChanges(t *testing.T) {
+	ctx := t.Context()
+	store := NewMemoryStore()
+	original, _ := testEngine(t, store)
+	candidate, _ := testEngine(t, store)
+	const originalInput = Definition[*bool, string]("input.v1")
+	const candidateInput = Definition[bool, string]("input.v1")
+	const approval = Definition[string, bool]("approval.v1")
+	const decision = Signal[bool]("ready")
+	check(t, originalInput.Register(original, func(_ *Run, input *bool) (string, error) {
+		if input == nil {
+			return "unset", nil
+		}
+		return "decided", nil
+	}), nil)
+	check(t, candidateInput.Register(candidate, func(*Run, bool) (string, error) {
+		t.Error("candidate workflow received an incompatible input")
+		return "", nil
+	}), nil)
+	check(t, approval.Register(original, func(run *Run, _ string) (bool, error) {
+		score, err := Step(run, "risk score", func(context.Context) (*int, error) { return nil, nil })
+		if err != nil {
+			return false, err
+		}
+		_, err = decision.Await(run)
+		return score == nil, err
+	}), nil)
+	check(t, approval.Register(candidate, func(run *Run, _ string) (bool, error) {
+		_, err := Step(run, "risk score", func(context.Context) (int, error) {
+			t.Error("candidate repeated a saved step")
+			return 0, nil
+		})
+		if err != nil {
+			return false, err
+		}
+		return decision.Await(run)
+	}), nil)
+
+	_, err := originalInput.Start(ctx, original, "input", nil)
+	check(t, err, nil)
+	check(t, candidate.CheckReplay(ctx, "input"), ErrReplay)
+	check(t, candidate.Advance(ctx, "input"), nil)
+	assertStatus(t, candidate, "input", Failed)
+	check(t, original.Retry(ctx, "input"), nil)
+	check(t, original.Advance(ctx, "input"), nil)
+	value, err := originalInput.Result(ctx, original, "input")
+	check(t, err, nil)
+	if value != "unset" {
+		t.Fatalf("original input result = %q", value)
+	}
+
+	_, err = approval.Start(ctx, original, "checkpoint", "expense")
+	check(t, err, nil)
+	check(t, original.Advance(ctx, "checkpoint"), nil)
+	check(t, decision.Send(ctx, original, "checkpoint", true), nil)
+	check(t, candidate.CheckReplay(ctx, "checkpoint"), ErrReplay)
+	check(t, candidate.Advance(ctx, "checkpoint"), nil)
+	view, err := candidate.InspectRevision(ctx, "checkpoint")
+	check(t, err, nil)
+	if view.Run.Status != Failed || view.FailedStep != "risk score" {
+		t.Fatalf("checkpoint failure = %+v", view)
+	}
+	check(t, original.RetryFailed(ctx, "checkpoint", view.Revision, "restore-reader"), nil)
+	check(t, original.Advance(ctx, "checkpoint"), nil)
+	needsReview, err := approval.Result(ctx, original, "checkpoint")
+	check(t, err, nil)
+	if !needsReview {
+		t.Fatal("the original reader lost the nullable result")
+	}
+}
+
 // TestCheckReplayBufferedSignal checks which delivery a live advance would select.
 func TestCheckReplayBufferedSignal(t *testing.T) {
 	for _, fixture := range []struct {

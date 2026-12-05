@@ -32,8 +32,7 @@ func (s Signal[T]) Wait(run *Run, timeout time.Duration) (value T, received bool
 func (s Signal[T]) Await(run *Run) (T, error) {
 	value, received, err := waitForSignal[T](run, string(s), 0)
 	if err == nil && !received {
-		// A timed checkpoint under the same name may have already resolved
-		// without a value before the definition switched to Await.
+		// A resolved indefinite wait must have a saved delivery.
 		return value, ErrState
 	}
 	return value, err

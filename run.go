@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 )
 
@@ -24,6 +25,8 @@ type Run struct {
 	replayed   int
 	replayErr  error
 	badMessage *MessageFailure
+
+	unreadableStep string
 }
 
 // ID returns the durable run identifier across advances and retries.
@@ -52,7 +55,7 @@ func Step[T any](r *Run, name string, work func(context.Context) (T, error), opt
 		}
 		return raw, nil
 	}, func(raw json.RawMessage) error {
-		if err := json.Unmarshal(raw, &value); err != nil {
+		if err := decodeValue(raw, &value); err != nil {
 			return ErrState
 		}
 		return nil
@@ -85,7 +88,7 @@ func waitForSignal[T any](r *Run, name string, timeout time.Duration) (value T, 
 	if err != nil || raw == nil {
 		return value, false, err
 	}
-	if err := decodeMessage(raw, &value); err != nil {
+	if err := decodeValue(raw, &value); err != nil {
 		return value, false, r.messageMismatch(MessageFailure{Kind: CheckpointSignal, Name: name, Checkpoint: name})
 	}
 	return value, true, nil
@@ -132,6 +135,7 @@ func (r *Run) step(name, kind string, work func(context.Context) (json.RawMessag
 	}
 	if decode != nil {
 		if err := decode(entry.Value); err != nil {
+			r.unreadableStep = name
 			return r.replayMismatch(name, err)
 		}
 	}
@@ -181,6 +185,9 @@ func (r *Run) wait(name string, duration time.Duration, kind string) (json.RawMe
 		return nil, err
 	}
 	entry := state.History[name]
+	if kind == "signal" && entry.Kind != "" && (duration == 0) != entry.Deadline.IsZero() {
+		return nil, r.replayMismatch(name, fmt.Errorf("%w: signal wait mode changed", ErrState))
+	}
 	if entry.Resolved {
 		return entry.Value, nil
 	}

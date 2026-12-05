@@ -61,7 +61,7 @@ func decodeResult(state runState, destination any) error {
 	if len(state.Result) == 0 {
 		return ErrNoResult
 	}
-	if err := json.Unmarshal(state.Result, destination); err != nil {
+	if err := decodeValue(state.Result, destination); err != nil {
 		return ErrInvalid
 	}
 	return nil

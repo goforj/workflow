@@ -1,7 +1,6 @@
 package workflow
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"reflect"
@@ -62,31 +61,10 @@ func (e *Engine) validateMessage(definition string, kind CheckpointKind, name st
 	if schema.payload == nil {
 		return fmt.Errorf("%w: unregistered %s %q", ErrInvalid, kind, name)
 	}
-	if err := decodeMessage(raw, reflect.New(schema.payload).Interface()); err != nil {
+	if err := decodeValue(raw, reflect.New(schema.payload).Interface()); err != nil {
 		return fmt.Errorf("%w: incompatible payload for %s %q", ErrInvalid, kind, name)
 	}
 	return nil
-}
-
-// decodeMessage applies the same payload contract to ingress and saved deliveries.
-func decodeMessage(raw json.RawMessage, destination any) error {
-	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) &&
-		!messageAllowsNull(reflect.TypeOf(destination).Elem(), destination) {
-		return ErrInvalid
-	}
-	return json.Unmarshal(raw, destination)
-}
-
-// messageAllowsNull preserves intentional null values without letting plain
-// scalar or struct destinations silently keep their zero value.
-func messageAllowsNull(payload reflect.Type, value any) bool {
-	switch payload.Kind() {
-	case reflect.Pointer, reflect.Map, reflect.Slice, reflect.Interface:
-		return true
-	default:
-		_, explicit := value.(json.Unmarshaler)
-		return explicit
-	}
 }
 
 // MessageFailure identifies an incompatible saved message without exposing its payload.

@@ -55,6 +55,11 @@ func TestResultSeparatesAbsentAndNull(t *testing.T) {
 	if value != nil {
 		t.Fatalf("decoded JSON null = %v", value)
 	}
+	previous := true
+	check(t, engine.Result(ctx, "null", &previous), ErrInvalid)
+	if !previous {
+		t.Fatal("an incompatible result changed the caller's value")
+	}
 }
 
 // TestResultCommitsOnlyWithSuccess checks invalid results, failed workflows, and suspended runs.

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"sync"
 	"time"
@@ -192,7 +193,7 @@ func register[T any](engine *Engine, name string, guarded bool, handle func(*Run
 	}
 	engine.definitions[name] = definition{guarded: guarded, handle: func(run *Run, raw json.RawMessage) (json.RawMessage, error) {
 		var input T
-		if err := json.Unmarshal(raw, &input); err != nil {
+		if err := decodeValue(raw, &input); err != nil {
 			return nil, run.replayMismatch("workflow input", ErrState)
 		}
 		return handle(run, input)
@@ -488,7 +489,7 @@ func (e *Engine) advanceClaim(ctx context.Context, record Record, state runState
 	var badMessage *MessageFailure
 	if run.checkReplayEnd() != nil {
 		failure = "workflow checkpoint replay mismatch"
-		failedStep = ""
+		failedStep = run.unreadableStep
 		badMessage = run.badMessage
 	}
 	if context.Cause(work) == ErrLeaseLost {
@@ -669,6 +670,26 @@ func (e *Engine) change(ctx context.Context, id string, mutate func(*Record, *ru
 // validName bounds identifiers used as durable keys and rejects ambiguous whitespace.
 func validName(name string) bool {
 	return name != "" && len(name) <= maxNameBytes && strings.TrimSpace(name) == name && utf8.ValidString(name)
+}
+
+// decodeValue preserves the distinction between an explicit null and a Go zero value.
+// The destination is a non-nil pointer supplied by the caller or by a typed reader.
+func decodeValue(raw json.RawMessage, destination any) error {
+	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) && !valueAllowsNull(destination) {
+		return ErrInvalid
+	}
+	return json.Unmarshal(raw, destination)
+}
+
+// valueAllowsNull accepts nullable types and readers with an explicit JSON decoder.
+func valueAllowsNull(destination any) bool {
+	switch reflect.TypeOf(destination).Elem().Kind() {
+	case reflect.Pointer, reflect.Map, reflect.Slice, reflect.Interface:
+		return true
+	default:
+		_, explicit := destination.(json.Unmarshaler)
+		return explicit
+	}
 }
 
 // encodeValue applies the same storage limit to inputs, signals, and results.

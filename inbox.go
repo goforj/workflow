@@ -47,7 +47,7 @@ func (i Inbox[T]) next(run *Run, checkpoint string, timeout time.Duration) (T, b
 	if err != nil || message.Value == nil {
 		return value, false, err
 	}
-	if err := decodeMessage(message.Value, &value); err != nil {
+	if err := decodeValue(message.Value, &value); err != nil {
 		return value, false, run.messageMismatch(MessageFailure{
 			Kind: CheckpointInbox, Name: string(i), Checkpoint: checkpoint, MessageID: message.ID,
 		})

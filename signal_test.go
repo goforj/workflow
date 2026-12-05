@@ -69,9 +69,8 @@ func TestTypedSignalAwait(t *testing.T) {
 	}
 }
 
-// TestTypedSignalKeepsOriginalDeadline preserves a timed checkpoint when a
-// worker deploys a definition that now uses Await for the same name.
-func TestTypedSignalKeepsOriginalDeadline(t *testing.T) {
+// TestLegacySignalRejectsWaitModeChange keeps incompatible checkpoints from resuming.
+func TestLegacySignalRejectsWaitModeChange(t *testing.T) {
 	const approval = Signal[bool]("approval")
 	ctx := t.Context()
 	store := NewMemoryStore()
@@ -93,6 +92,19 @@ func TestTypedSignalKeepsOriginalDeadline(t *testing.T) {
 	now.Add(int64(time.Hour))
 	check(t, replacement.Advance(ctx, "run"), nil)
 	assertStatus(t, replacement, "run", Failed)
+}
+
+// TestAwaitRejectsMissingSavedValue prevents an unreadable indefinite wait from completing.
+func TestAwaitRejectsMissingSavedValue(t *testing.T) {
+	const approval = Signal[bool]("approval")
+	run := &Run{
+		ctx: t.Context(), checking: true, used: make(map[string]struct{}),
+		initial: runState{History: map[string]historyEntry{
+			string(approval): {Kind: "signal", Resolved: true},
+		}},
+	}
+	_, err := approval.Await(run)
+	check(t, err, ErrState)
 }
 
 // TestTimedSignalRejectsZeroTimeout keeps indefinite waits explicit.
