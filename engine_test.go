@@ -545,6 +545,15 @@ func TestClaimDoesNotRetryUnknownCommit(t *testing.T) {
 	}
 }
 
+// TestAdvanceWithCanceledContextSkipsClaimRead prevents shutdown from starting store work.
+func TestAdvanceWithCanceledContextSkipsClaimRead(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	store := readFailureStore{Store: NewMemoryStore(), err: errors.New("claim read was reached")}
+	e, _ := testEngine(t, store)
+	check(t, e.Advance(ctx, "run"), context.Canceled)
+}
+
 // TestCancelledAdvanceLeavesAClaimForRecovery verifies shutdown preserves work.
 func TestCancelledAdvanceLeavesAClaimForRecovery(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
