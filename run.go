@@ -85,7 +85,7 @@ func waitForSignal[T any](r *Run, name string, timeout time.Duration) (value T, 
 	if err != nil || raw == nil {
 		return value, false, err
 	}
-	if err := json.Unmarshal(raw, &value); err != nil {
+	if err := decodeMessage(raw, &value); err != nil {
 		return value, false, r.messageMismatch(MessageFailure{Kind: CheckpointSignal, Name: name, Checkpoint: name})
 	}
 	return value, true, nil

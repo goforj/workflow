@@ -111,6 +111,67 @@ func TestRegisterMessagesReconcilesPreviouslyAcceptedNull(t *testing.T) {
 	check(t, engine.SendMessage(ctx, "run", string(reviews), "review-2", nil), ErrInvalid)
 }
 
+// TestNullableMessageMigration protects saved decisions when a candidate changes the message type.
+func TestNullableMessageMigration(t *testing.T) {
+	for _, kind := range []CheckpointKind{CheckpointSignal, CheckpointInbox} {
+		t.Run(string(kind), func(t *testing.T) {
+			ctx := t.Context()
+			store := NewMemoryStore()
+			original, _ := testEngine(t, store)
+			candidate, _ := testEngine(t, store)
+			const approval = Definition[string, bool]("approval.v1")
+			const optional = Signal[*bool]("decision")
+			const optionalReplies = Inbox[*bool]("decisions")
+			const decision = Signal[bool]("decision")
+			const replies = Inbox[bool]("decisions")
+			check(t, original.RegisterMessages(string(approval), optional.Schema(), optionalReplies.Schema()), nil)
+			check(t, candidate.RegisterMessages(string(approval), decision.Schema(), replies.Schema()), nil)
+			check(t, approval.Register(original, func(run *Run, _ string) (bool, error) {
+				if kind == CheckpointSignal {
+					value, err := optional.Await(run)
+					return value == nil, err
+				}
+				value, err := optionalReplies.Next(run, "review")
+				return value == nil, err
+			}), nil)
+			check(t, approval.Register(candidate, func(run *Run, _ string) (bool, error) {
+				if kind == CheckpointSignal {
+					return decision.Await(run)
+				}
+				return replies.Next(run, "review")
+			}), nil)
+			_, err := approval.Start(ctx, original, "run", "expense")
+			check(t, err, nil)
+			check(t, original.Advance(ctx, "run"), nil)
+			assertStatus(t, original, "run", Waiting)
+
+			want := MessageFailure{Kind: kind, Name: "decision", Checkpoint: "decision"}
+			if kind == CheckpointSignal {
+				check(t, optional.Send(ctx, original, "run", nil), nil)
+			} else {
+				check(t, optionalReplies.Send(ctx, original, "run", "review-1", nil), nil)
+				want = MessageFailure{Kind: kind, Name: "decisions", Checkpoint: "review", MessageID: "review-1"}
+			}
+			check(t, original.CheckReplay(ctx, "run"), nil)
+			check(t, candidate.CheckReplay(ctx, "run"), ErrReplay)
+			assertStatus(t, original, "run", Waiting)
+			check(t, candidate.Advance(ctx, "run"), nil)
+			view, err := candidate.InspectRevision(ctx, "run")
+			check(t, err, nil)
+			if view.Run.Status != Failed || view.BadMessage == nil || *view.BadMessage != want {
+				t.Fatalf("incompatible null produced %+v, want failure %+v", view, want)
+			}
+			check(t, original.RetryFailed(ctx, "run", view.Revision, "restore-reader"), nil)
+			check(t, original.Advance(ctx, "run"), nil)
+			needsClarification, err := approval.Result(ctx, original, "run")
+			check(t, err, nil)
+			if !needsClarification {
+				t.Fatal("the original reader lost the nullable decision")
+			}
+		})
+	}
+}
+
 // TestInspectIncompatibleMessages preserves the delivery and identifies it without exposing values.
 func TestInspectIncompatibleMessages(t *testing.T) {
 	ctx := t.Context()

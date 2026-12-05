@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"reflect"
@@ -61,11 +62,19 @@ func (e *Engine) validateMessage(definition string, kind CheckpointKind, name st
 	if schema.payload == nil {
 		return fmt.Errorf("%w: unregistered %s %q", ErrInvalid, kind, name)
 	}
-	value := reflect.New(schema.payload).Interface()
-	if (string(raw) == "null" && !messageAllowsNull(schema.payload, value)) || json.Unmarshal(raw, value) != nil {
+	if err := decodeMessage(raw, reflect.New(schema.payload).Interface()); err != nil {
 		return fmt.Errorf("%w: incompatible payload for %s %q", ErrInvalid, kind, name)
 	}
 	return nil
+}
+
+// decodeMessage applies the same payload contract to ingress and saved deliveries.
+func decodeMessage(raw json.RawMessage, destination any) error {
+	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) &&
+		!messageAllowsNull(reflect.TypeOf(destination).Elem(), destination) {
+		return ErrInvalid
+	}
+	return json.Unmarshal(raw, destination)
 }
 
 // messageAllowsNull preserves intentional null values without letting plain

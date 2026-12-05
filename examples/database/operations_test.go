@@ -32,7 +32,7 @@ func TestDatabaseCheckReplayBufferedMessages(t *testing.T) {
 
 			const approval = workflow.Definition[string, bool]("rollout.approval.v1")
 			const decision = workflow.Signal[bool]("decision.v1")
-			const reviews = workflow.Inbox[string]("reviews.v1")
+			const reviews = workflow.Inbox[*string]("reviews.v1")
 			require(t, original.RegisterMessages(string(approval), decision.Schema(), reviews.Schema()), nil)
 			require(t, approval.Register(original, func(run *workflow.Run, _ string) (bool, error) {
 				approved, err := decision.Await(run)
@@ -55,7 +55,7 @@ func TestDatabaseCheckReplayBufferedMessages(t *testing.T) {
 			require(t, original.Advance(ctx, id), nil)
 			require(t, original.Signal(ctx, id, string(decision), nil), workflow.ErrInvalid)
 			require(t, decision.Send(ctx, original, id, false), nil)
-			require(t, reviews.Send(ctx, original, id, "review-1", "sent by the old producer"), nil)
+			require(t, reviews.Send(ctx, original, id, "review-1", nil), nil)
 			before, err := writer.Load(ctx, id)
 			require(t, err, nil)
 			require(t, candidate.CheckReplay(ctx, id), workflow.ErrReplay)
