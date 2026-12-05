@@ -283,6 +283,70 @@ func TestDispatchDueBacklog(t *testing.T) {
 	}
 }
 
+// TestDispatchDueFiltersBeforeReservation keeps unrelated runs available to their schedulers.
+func TestDispatchDueFiltersBeforeReservation(t *testing.T) {
+	ctx := t.Context()
+	store := workflow.NewMemoryStore()
+	engine, err := workflow.New(store, workflow.Config{Clock: func() time.Time { return time.Unix(100, 0) }})
+	require(t, err, nil)
+	const shipping = workflow.Definition[int, int]("shipping.v1")
+	const finance = workflow.Definition[int, int]("finance.v1")
+	_, err = shipping.Start(ctx, engine, "a-shipping", 0)
+	require(t, err, nil)
+	_, err = finance.Start(ctx, engine, "b-finance", 0)
+	require(t, err, nil)
+	transport, err := queue.NewSync()
+	require(t, err, nil)
+	t.Cleanup(func() { require(t, transport.Shutdown(context.WithoutCancel(ctx)), nil) })
+	base, err := New(engine, transport, "finance:advance")
+	require(t, err, nil)
+	for _, names := range [][]string{nil, {""}, {" finance.v1"}} {
+		_, err = base.WithDefinitions(names...)
+		require(t, err, workflow.ErrInvalid)
+	}
+
+	names := []string{string(finance)}
+	scheduler, err := base.WithDefinitions(names...)
+	require(t, err, nil)
+	names[0] = string(shipping)
+	scheduler, err = scheduler.WithRedeliveryDelay(time.Second)
+	require(t, err, nil)
+	var published []string
+	scheduler, err = scheduler.WithPublisher(func(_ context.Context, job queue.Job) error {
+		var payload advancePayload
+		if err := json.Unmarshal(job.PayloadBytes(), &payload); err != nil {
+			return err
+		}
+		published = append(published, payload.RunID)
+		return nil
+	})
+	require(t, err, nil)
+	require(t, scheduler.DispatchDue(ctx, 1), nil)
+	require(t, scheduler.DispatchDue(ctx, 1), nil)
+	if !slices.Equal(published, []string{"b-finance"}) {
+		t.Fatalf("finance scheduler published %v", published)
+	}
+	record, err := store.Load(ctx, "a-shipping")
+	require(t, err, nil)
+	if record.Revision != 1 {
+		t.Fatalf("unrelated run has revision %d, want 1", record.Revision)
+	}
+}
+
+// TestDispatchDueRequiresPagedStoreForRoutes prevents an unfiltered legacy scan.
+func TestDispatchDueRequiresPagedStoreForRoutes(t *testing.T) {
+	engine, err := workflow.New(struct{ workflow.Store }{workflow.NewMemoryStore()}, workflow.Config{})
+	require(t, err, nil)
+	transport, err := queue.NewSync()
+	require(t, err, nil)
+	t.Cleanup(func() { require(t, transport.Shutdown(context.Background()), nil) })
+	scheduler, err := New(engine, transport, "finance:advance")
+	require(t, err, nil)
+	scheduler, err = scheduler.WithDefinitions("finance.v1")
+	require(t, err, nil)
+	require(t, scheduler.DispatchDue(t.Context(), 1), workflow.ErrUnsupported)
+}
+
 type failingReservationStore struct {
 	*workflow.MemoryStore
 	err error

@@ -41,6 +41,7 @@ type Worker struct {
 
 // NewWorker prepares a database-only worker. Defaults are four concurrent
 // advances and a polling delay between 100 milliseconds and two seconds.
+// Each scan uses the shorter of five seconds and the engine's lease.
 func NewWorker(engine *Engine, config WorkerConfig) (*Worker, error) {
 	if engine == nil || config.Concurrency < 0 || config.Concurrency > 200 || config.PollMin < 0 ||
 		config.PollMax < 0 || config.DrainTimeout < 0 {
@@ -174,7 +175,9 @@ func (w *Worker) nextDelay(delay time.Duration) time.Duration {
 // poll keeps skipped records visible while the admission loop follows the cursor.
 func (w *Worker) poll(ctx context.Context, options DueOptions) (DuePage, error) {
 	started := time.Now()
-	page, err := w.engine.ListDue(ctx, options)
+	scan, cancel := context.WithTimeout(ctx, min(w.engine.lease, 5*time.Second))
+	page, err := w.engine.ListDue(scan, options)
+	cancel()
 	w.report(WorkerEvent{Operation: "poll", Err: err, Due: len(page.Runs), Duration: time.Since(started)})
 	for _, issue := range page.Skipped {
 		w.report(WorkerEvent{Operation: "skip", RunID: issue.ID, Err: issue.Err})

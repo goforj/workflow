@@ -82,6 +82,59 @@ func TestWorkerBacksOffOnlyForInfrastructure(t *testing.T) {
 	})
 }
 
+type stalledFirstPoll struct {
+	*MemoryStore
+	blocked bool
+}
+
+// ScanDue simulates a database that honors cancellation and recovers after the first scan.
+func (s *stalledFirstPoll) ScanDue(ctx context.Context, through time.Time, after DueCursor, limit int, visit func(Record) error) error {
+	if !s.blocked {
+		s.blocked = true
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	return s.MemoryStore.ScanDue(ctx, through, after, limit, visit)
+}
+
+// TestWorkerPollDeadline verifies a stalled scan backs off and the next poll admits work.
+func TestWorkerPollDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, stop := context.WithTimeout(t.Context(), 10*time.Second)
+		defer stop()
+		engine, err := New(&stalledFirstPoll{MemoryStore: NewMemoryStore()}, Config{Lease: time.Second})
+		check(t, err, nil)
+		advanced := make(chan struct{}, 1)
+		check(t, Register(engine, "test", func(*Run, int) error { return nil }), nil)
+		check(t, engine.Start(ctx, "ready", "test", 0), nil)
+		worker, err := NewWorker(engine, WorkerConfig{
+			Observe: func(event WorkerEvent) {
+				if event.Operation == "poll" && event.Err != nil && !errors.Is(event.Err, context.DeadlineExceeded) {
+					t.Errorf("poll error = %v, want deadline exceeded", event.Err)
+				}
+				if event.Operation == "advance" {
+					advanced <- struct{}{}
+				}
+			},
+		})
+		check(t, err, nil)
+		started := time.Now()
+		done := make(chan error, 1)
+		go func() { done <- worker.Run(ctx) }()
+		select {
+		case <-ctx.Done():
+			t.Fatal("a stalled poll blocked admission until shutdown")
+		case <-advanced:
+			if got, want := time.Since(started), time.Second+100*time.Millisecond; got != want {
+				t.Fatalf("first advance took %s, want %s", got, want)
+			}
+		}
+		assertStatus(t, engine, "ready", Completed)
+		stop()
+		check(t, <-done, nil)
+	})
+}
+
 // TestCanceledRunsDoNotBackOffHealthyAdmission isolates flow control from store availability.
 func TestCanceledRunsDoNotBackOffHealthyAdmission(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {

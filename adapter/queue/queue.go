@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -23,6 +24,7 @@ type Adapter struct {
 	jobType         string
 	publish         func(context.Context, queue.Job) error
 	redeliveryDelay time.Duration
+	definitions     map[string]struct{}
 
 	scanMu sync.Mutex
 	after  workflow.DueCursor
@@ -60,9 +62,32 @@ func (a *Adapter) WithRedeliveryDelay(delay time.Duration) (*Adapter, error) {
 	return a.scheduler(a.publish, delay), nil
 }
 
+// WithDefinitions returns a scheduler that reserves runs only for the named
+// definitions. The destination workers must register those definitions. The
+// scheduler's engine can be producer-only. DispatchDue requires a paged store
+// when definitions are specified.
+func (a *Adapter) WithDefinitions(names ...string) (*Adapter, error) {
+	if len(names) == 0 {
+		return nil, workflow.ErrInvalid
+	}
+	definitions := make(map[string]struct{}, len(names))
+	for _, name := range names {
+		if name == "" || strings.TrimSpace(name) != name {
+			return nil, workflow.ErrInvalid
+		}
+		definitions[name] = struct{}{}
+	}
+	scheduler := a.scheduler(a.publish, a.redeliveryDelay)
+	scheduler.definitions = definitions
+	return scheduler, nil
+}
+
 // scheduler copies immutable configuration and starts an independent scan.
 func (a *Adapter) scheduler(publish func(context.Context, queue.Job) error, delay time.Duration) *Adapter {
-	return &Adapter{engine: a.engine, queue: a.queue, jobType: a.jobType, publish: publish, redeliveryDelay: delay}
+	return &Adapter{
+		engine: a.engine, queue: a.queue, jobType: a.jobType,
+		publish: publish, redeliveryDelay: delay, definitions: a.definitions,
+	}
 }
 
 // Register binds the job handler on worker processes before they start consuming.
@@ -128,7 +153,7 @@ func (a *Adapter) due(ctx context.Context, limit int) ([]string, []workflow.DueI
 	after := a.after
 	for remaining := limit; remaining > 0; {
 		page, err := a.engine.ListDue(ctx, workflow.DueOptions{After: after, PageSize: min(remaining, 200)})
-		if errors.Is(err, workflow.ErrUnsupported) {
+		if errors.Is(err, workflow.ErrUnsupported) && a.definitions == nil {
 			ids, err := a.engine.Due(ctx, limit)
 			return ids, nil, err
 		}
@@ -136,7 +161,9 @@ func (a *Adapter) due(ctx context.Context, limit int) ([]string, []workflow.DueI
 			return nil, nil, err
 		}
 		for _, run := range page.Runs {
-			ids = append(ids, run.ID)
+			if _, routed := a.definitions[run.Definition]; a.definitions == nil || routed {
+				ids = append(ids, run.ID)
+			}
 		}
 		skipped = append(skipped, page.Skipped...)
 		after = page.Next

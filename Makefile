@@ -19,7 +19,7 @@ test-integration: ## Run SQLite recovery, retention, and Queue worker tests.
 	go -C driver/sqlite test -count=1 -run '^TestSQLite(RecoversProcessExit|RetryAcrossReopen|InboxSurvivesReopen|PruneAfterReopen|DueScanAcrossConnections|SharedStoreContract|SharedRetentionContract|ClockBoundaries|ResumesPreviousStateVersions|IndexedDiscovery)$$' ./...
 	go -C adapter/queue test -count=1 -run '^Test(Adapter(AdvancesAndResumes|WakesInbox)|DispatchDuePassesUnreadableRun)$$' ./...
 	go -C examples test -count=1 -run '^TestQueue(RecoversSQLiteWorkflow|ReservationsAcrossSQLiteSchedulers)$$' .
-	go -C examples test -count=1 -run '^TestDatabase(WorkerReplacement|QueueRecovery|QueueClaimRace|OperatorHistory|ReplayReads|PrunePagePassesUnreadableRuns|CancelBeforeCallback|RetryPreservesHandledFailure|CheckReplayBufferedMessages)$$/^sqlite$$' ./database
+	go -C examples test -count=1 -run '^TestDatabase(WorkerReplacement|QueueRecovery|QueueClaimRace|QueueRoutesDefinitions|OperatorHistory|ReplayReads|PrunePagePassesUnreadableRuns|CancelBeforeCallback|RetryPreservesHandledFailure|CheckReplayBufferedMessages)$$/^sqlite$$' ./database
 
 test-sql: ## Run the shared store contract against PostgreSQL and MySQL containers.
 	@sh scripts/test-sql.sh

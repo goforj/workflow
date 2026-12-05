@@ -234,6 +234,112 @@ func TestDatabaseQueueClaimRace(t *testing.T) {
 	}
 }
 
+// TestDatabaseQueueRoutesDefinitions verifies independent worker pools can share a store.
+func TestDatabaseQueueRoutesDefinitions(t *testing.T) {
+	for _, driver := range databases {
+		t.Run(driver, func(t *testing.T) {
+			ctx := t.Context()
+			db := testDatabase(t, driver)
+			openEngine := func(migrate bool) *workflow.Engine {
+				t.Helper()
+				store, closeStore, err := db.open(ctx, migrate)
+				require(t, err, nil)
+				t.Cleanup(func() { require(t, closeStore(), nil) })
+				engine, err := workflow.New(store, workflow.Config{})
+				require(t, err, nil)
+				return engine
+			}
+			producer := openEngine(true)
+			transport, err := queue.NewSync()
+			require(t, err, nil)
+			t.Cleanup(func() { require(t, transport.Shutdown(context.WithoutCancel(ctx)), nil) })
+			const shipping = workflow.Definition[string, string]("shipping.v1")
+			const finance = workflow.Definition[string, string]("finance.v1")
+			handler := func(_ *workflow.Run, input string) (string, error) { return input, nil }
+			route := func(definition workflow.Definition[string, string], jobType string) *queueadapter.Adapter {
+				t.Helper()
+				worker := openEngine(false)
+				require(t, definition.Register(worker, handler), nil)
+				receiver, err := queueadapter.New(worker, transport, jobType)
+				require(t, err, nil)
+				receiver.Register()
+				scheduler, err := queueadapter.New(producer, transport, jobType)
+				require(t, err, nil)
+				scheduler, err = scheduler.WithDefinitions(string(definition))
+				require(t, err, nil)
+				return scheduler
+			}
+			financeScheduler := route(finance, "finance:advance")
+			shippingScheduler := route(shipping, "shipping:advance")
+			require(t, transport.StartWorkers(ctx), nil)
+			_, err = shipping.Start(ctx, producer, "order-42", "shipped")
+			require(t, err, nil)
+			_, err = finance.Start(ctx, producer, "invoice-42", "paid")
+			require(t, err, nil)
+
+			require(t, financeScheduler.DispatchDue(ctx, 10), nil)
+			require(t, shippingScheduler.DispatchDue(ctx, 10), nil)
+			delivery, err := shipping.Result(ctx, producer, "order-42")
+			require(t, err, nil)
+			payment, err := finance.Result(ctx, producer, "invoice-42")
+			require(t, err, nil)
+			if delivery != "shipped" || payment != "paid" {
+				t.Fatalf("delivery = %q, payment = %q", delivery, payment)
+			}
+		})
+	}
+}
+
+// TestPostgresWorkerPollDeadline proves a blocked SQL statement yields the worker's scan.
+func TestPostgresWorkerPollDeadline(t *testing.T) {
+	db := testDatabase(t, "postgres")
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	store, closeStore, err := db.open(ctx, true)
+	require(t, err, nil)
+	t.Cleanup(func() { require(t, closeStore(), nil) })
+	engine, err := workflow.New(store, workflow.Config{Lease: time.Second})
+	require(t, err, nil)
+	const approval = workflow.Definition[string, bool]("approval.v1")
+	require(t, approval.Register(engine, func(*workflow.Run, string) (bool, error) { return true, nil }), nil)
+	_, err = approval.Start(ctx, engine, "EXP-42", "EXP-42")
+	require(t, err, nil)
+
+	pool, err := sql.Open("pgx", db.dsn)
+	require(t, err, nil)
+	t.Cleanup(func() { require(t, pool.Close(), nil) })
+	tx, err := pool.BeginTx(ctx, nil)
+	require(t, err, nil)
+	defer tx.Rollback()
+	_, err = tx.ExecContext(ctx, "LOCK TABLE workflow_runs IN ACCESS EXCLUSIVE MODE")
+	require(t, err, nil)
+
+	timedOut := make(chan struct{}, 1)
+	worker, err := workflow.NewWorker(engine, workflow.WorkerConfig{Observe: func(event workflow.WorkerEvent) {
+		if event.Operation == "poll" && errors.Is(event.Err, context.DeadlineExceeded) {
+			select {
+			case timedOut <- struct{}{}:
+			default:
+			}
+		}
+	}})
+	require(t, err, nil)
+	work, stop := context.WithCancel(ctx)
+	done := make(chan error, 1)
+	go func() { done <- worker.Run(work) }()
+	defer func() {
+		stop()
+		require(t, <-done, nil)
+	}()
+	select {
+	case <-timedOut:
+	case <-ctx.Done():
+		t.Fatal("database scan failed to time out while the table was locked")
+	}
+	require(t, tx.Rollback(), nil)
+	awaitRun(t, ctx, engine, "EXP-42", workflow.Completed, "")
+}
+
 // TestDatabaseCommandProcess enters execute in a replacement process from the tests above.
 func TestDatabaseCommandProcess(t *testing.T) {
 	if os.Getenv("WORKFLOW_DATABASE_WORKER_TEST") != "1" {
