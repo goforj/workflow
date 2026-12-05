@@ -177,6 +177,25 @@ func openIntakeEngine(t *testing.T, ctx context.Context, file string) *workflow.
 	return engine
 }
 
+// TestRelayWithInjectedStart checks the producer's submission without starting a worker.
+func TestRelayWithInjectedStart(t *testing.T) {
+	ctx := t.Context()
+	db := openOutbox(t)
+	want := Expense{ID: "EXP-42", Amount: 8290}
+	require(t, stage(ctx, db, want), nil)
+
+	var submissions []Expense
+	start := func(_ context.Context, expense Expense) error {
+		submissions = append(submissions, expense)
+		return nil
+	}
+	delivered, err := Relay(ctx, db, start)
+	require(t, err, nil)
+	if !delivered || len(submissions) != 1 || submissions[0] != want {
+		t.Fatalf("delivered = %t, submissions = %v, want %v", delivered, submissions, want)
+	}
+}
+
 // TestRelaySkipsRejectedAndBackedOffEntries checks that one bad entry cannot block later starts.
 func TestRelaySkipsRejectedAndBackedOffEntries(t *testing.T) {
 	ctx := t.Context()

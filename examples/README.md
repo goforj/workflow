@@ -42,4 +42,12 @@ Send an authenticated expense request through an outbox. The producer registers 
 go -C examples test -run '^TestIntakeCommitsBeforeSubmission$' -v ./intake
 ```
 
+### Test the producer
+
+Pass a start function to the outbox relay. In the app, that function calls the typed definition's `Start` with the expense ID and input. In a producer test, pass a function that records the expense and assert the recorded submission. [Injected start test](intake/intake_test.go)
+
+```sh
+go -C examples test -run '^TestRelayWithInjectedStart$' -v ./intake
+```
+
 [Database workers](database) · [Queue delivery](queue) · [Multiple replies](inbox) · [Operations](operations) · [Temporal](temporal/approval)
