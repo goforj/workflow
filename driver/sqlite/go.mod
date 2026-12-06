@@ -3,7 +3,7 @@ module github.com/goforj/workflow/driver/sqlite
 go 1.26.0
 
 require (
-	github.com/goforj/workflow v0.1.0
+	github.com/goforj/workflow v0.1.1
 	modernc.org/sqlite v1.63.0
 )
 

@@ -6,11 +6,11 @@ require (
 	github.com/go-sql-driver/mysql v1.10.2
 	github.com/goforj/queue v0.5.0
 	github.com/goforj/queue/driver/redisqueue v0.5.0
-	github.com/goforj/workflow v0.1.0
-	github.com/goforj/workflow/adapter/queue v0.1.0
-	github.com/goforj/workflow/driver/mysql v0.1.0
-	github.com/goforj/workflow/driver/postgres v0.1.0
-	github.com/goforj/workflow/driver/sqlite v0.1.0
+	github.com/goforj/workflow v0.1.1
+	github.com/goforj/workflow/adapter/queue v0.1.1
+	github.com/goforj/workflow/driver/mysql v0.1.1
+	github.com/goforj/workflow/driver/postgres v0.1.1
+	github.com/goforj/workflow/driver/sqlite v0.1.1
 	github.com/hibiken/asynq v0.26.0
 	github.com/jackc/pgx/v5 v5.13.0
 )

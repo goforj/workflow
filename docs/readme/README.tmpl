@@ -6,7 +6,7 @@
 
 Write durable, long-running workflows as Go functions. Workflow saves named step results, wakes runs for timers and signals, and resumes them across worker restarts.
 
-<p align="center"><a href="LICENSE"><img src="docs/assets/license.svg" alt="MIT license"></a> <a href="https://github.com/goforj/workflow/releases/tag/v0.1.0"><img src="docs/assets/status.svg" alt="Workflow v0.1.0"></a> <img src="docs/assets/go-version.svg" alt="Go 1.26 or newer"></p>
+<p align="center"><a href="LICENSE"><img src="docs/assets/license.svg" alt="MIT license"></a> <a href="https://github.com/goforj/workflow/releases/tag/v0.1.1"><img src="docs/assets/status.svg" alt="Workflow v0.1.1"></a> <img src="docs/assets/go-version.svg" alt="Go 1.26 or newer"></p>
 
 <a name="examples"></a>
 
