@@ -15,10 +15,10 @@ github.com/frankban/quicktest v1.14.6 h1:7Xjx+VpznH+oBnejlPUj8oUpdxnVs4f8XU8WnHk
 github.com/frankban/quicktest v1.14.6/go.mod h1:4ptaffx2x8+WTWXmUCuVU6aPUX1/Mz7zb5vbUoiM6w0=
 github.com/go-sql-driver/mysql v1.10.2 h1:5TRvGvczDohUMOCRA5aCAXgfSZOo/oNDSFD/2RrChS0=
 github.com/go-sql-driver/mysql v1.10.2/go.mod h1:M+cqaI7+xxXGG9swrdeUIoPG3Y3KCkF0pZej+SK+nWk=
-github.com/goforj/queue v0.4.1 h1:PL2Aq58CNwhlaosI5j2Niccpj9r5pzA0YDEk5dswNHM=
-github.com/goforj/queue v0.4.1/go.mod h1:EdTcUc6XKNdSG4hjyZuCwAanCBjdYrhhu35JuyGOyyA=
-github.com/goforj/queue/driver/redisqueue v0.4.1 h1:i+tcTTZYJsv49w5D7W48zXXWvHZs+VMOTyYq+oeU45A=
-github.com/goforj/queue/driver/redisqueue v0.4.1/go.mod h1:sV+H80ZJysOm5Hw4kCau07kb/pbJup0w3cmJN/C5894=
+github.com/goforj/queue v0.5.0 h1:yz45h6hPI0fSKbW/oIJ6a5TDjSol860ItKuV5Mhh6fY=
+github.com/goforj/queue v0.5.0/go.mod h1:vAY3YzD8pa9vznD7QBq+BkvKt8FXt05j9hhBxEAzsfY=
+github.com/goforj/queue/driver/redisqueue v0.5.0 h1:wCsZlx3clAPYygphym/clS1nLzVN5xvTcFFu5WinpgU=
+github.com/goforj/queue/driver/redisqueue v0.5.0/go.mod h1:CVlckUtcuVydidXdqo6MVScD88DCKugpGb+cJNkA46Q=
 github.com/google/go-cmp v0.7.0 h1:wk8382ETsv4JYUZwIsn6YpYiWiBsYLSJiTsyBybVuN8=
 github.com/google/go-cmp v0.7.0/go.mod h1:pXiqmnSA92OHEEa9HXL2W4E7lf9JzCmGVUdgjX3N/iU=
 github.com/google/pprof v0.0.0-20261016150608-1facf8f91b50 h1:PlNWJRxu5APSV0pWqfIsZ0qt9OOGHSWfZQ4zvx+WgWs=

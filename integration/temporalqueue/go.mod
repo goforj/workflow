@@ -3,15 +3,16 @@ module github.com/goforj/workflow/integration/temporalqueue
 go 1.27.0
 
 require (
-	github.com/goforj/queue v0.4.1
-	github.com/goforj/queue/driver/temporalqueue v0.4.1
+	github.com/goforj/queue v0.5.0
+	github.com/goforj/queue/driver/temporalqueue v0.5.0
+	github.com/goforj/workflow v0.1.0
+	github.com/goforj/workflow/adapter/queue v0.1.0
 	github.com/goforj/workflow/driver/temporal v0.1.0
 	go.temporal.io/sdk v1.45.0
 )
 
 require (
 	github.com/facebookgo/clock v0.0.0-20150410010913-600d898af40a // indirect
-	github.com/goforj/workflow v0.1.0 // indirect
 	github.com/gogo/protobuf v1.3.2 // indirect
 	github.com/golang/mock v1.6.0 // indirect
 	github.com/google/uuid v1.6.0 // indirect
@@ -37,3 +38,5 @@ require (
 replace github.com/goforj/workflow => ../..
 
 replace github.com/goforj/workflow/driver/temporal => ../../driver/temporal
+
+replace github.com/goforj/workflow/adapter/queue => ../../adapter/queue

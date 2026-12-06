@@ -1,2 +1,2 @@
-// Package temporalqueue tests the Workflow driver with a released GoForj Queue worker host.
+// Package temporalqueue tests separate Workflow and Queue workers against Temporal.
 package temporalqueue

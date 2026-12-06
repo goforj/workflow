@@ -36,7 +36,7 @@ type Outcome struct {
 	Status    string
 }
 
-// registerApproval gives a native or Queue-hosted worker the same definition names.
+// registerApproval gives application-owned SDK workers stable definition names.
 func registerApproval(registry worker.Registry, request func(context.Context, Expense) error) {
 	registry.RegisterWorkflowWithOptions(approveExpense, workflow.RegisterOptions{Name: approvalDefinition})
 	registry.RegisterActivityWithOptions(request, activity.RegisterOptions{Name: requestActivity})

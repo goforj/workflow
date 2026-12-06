@@ -24,9 +24,9 @@ type report struct {
 	ID string
 }
 
-// TestQueueWorkerHostsWorkflows proves one Queue resource can run its own jobs
-// and host a separate Workflow client without opening another SDK client.
-func TestQueueWorkerHostsWorkflows(t *testing.T) {
+// TestQueueAndNativeWorkersShareClient proves ordinary Queue jobs and native
+// workflows use separate workers while borrowing the same SDK client.
+func TestQueueAndNativeWorkersShareClient(t *testing.T) {
 	address := os.Getenv("TEMPORAL_ADDRESS")
 	if address == "" {
 		t.Fatal("TEMPORAL_ADDRESS is required for the integration suite")
@@ -41,10 +41,6 @@ func TestQueueWorkerHostsWorkflows(t *testing.T) {
 		},
 		DefaultActivityTimeout: 15 * time.Second,
 		ShutdownTimeout:        15 * time.Second,
-		Register: func(registry worker.Registry) error {
-			registry.RegisterWorkflowWithOptions(reviewReport, workflow.RegisterOptions{Name: "reports.review.v1"})
-			return nil
-		},
 	}, queue.WithWorkers(2))
 	must(t, err)
 	defer func() {
@@ -72,9 +68,12 @@ func TestQueueWorkerHostsWorkflows(t *testing.T) {
 
 	sdk, err := temporalqueue.Client(q)
 	must(t, err)
-	routing, err := temporalqueue.WorkerRouting(q)
-	must(t, err)
-	runs, err := temporal.New(sdk, routing.WorkflowTaskQueue)
+	taskQueue := "native-reviews-" + rand.Text()
+	host := worker.New(sdk, taskQueue, worker.Options{})
+	host.RegisterWorkflowWithOptions(reviewReport, workflow.RegisterOptions{Name: "reports.review.v1"})
+	must(t, host.Start())
+	defer host.Stop()
+	runs, err := temporal.New(sdk, taskQueue)
 	must(t, err)
 
 	input := report{ID: "R-42"}

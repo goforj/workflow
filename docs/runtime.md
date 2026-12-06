@@ -60,11 +60,11 @@ Register `Engine.SetObserver` on each producer and worker whose lifecycle change
 
 ## Upgrade the Queue adapter
 
-The current adapter uses GoForj Queue v0.4.1 and requires Go 1.27 or newer. Upgrade the adapter, Queue, and any Queue drivers together. If your application dispatches jobs directly, change `q.WithContext(ctx).Dispatch(job)` to `q.Dispatch(ctx, job)`. To carry trace metadata, configure `queue.WithContextPropagator` on both producers and workers. [Queue v0.4.1 release](https://github.com/goforj/queue/releases/tag/v0.4.1)
+The current adapter uses GoForj Queue v0.5.0 and requires Go 1.27 or newer. Upgrade the adapter, Queue, and any Queue drivers together. If your application dispatches jobs directly, change `q.WithContext(ctx).Dispatch(job)` to `q.Dispatch(ctx, job)`. To carry trace metadata, configure `queue.WithContextPropagator` on both producers and workers. [Queue v0.5.0 release](https://github.com/goforj/queue/releases/tag/v0.5.0)
 
 Queue v0.4 sends jobs using their application job type by default. Workers using the v0.1.0 adapter with Queue v0.2.2 expect the legacy envelope and can reject direct deliveries. Upgrade Redis workers before enabling direct delivery on producers. If a producer has to upgrade first, pass `queue.WithLegacyDirectEnvelope()` to its Queue constructor. Remove the option once every worker on the queue has upgraded.
 
-Before rolling back to old workers, restore legacy publishing and drain direct deliveries with the upgraded workers. SQL-backed Queue drivers have additional schema and worker cutover requirements. [Queue rollout and rollback guide](https://github.com/goforj/queue/blob/v0.4.1/docs/direct-delivery-migration.md#deployment-order)
+Before rolling back to old workers, restore legacy publishing and drain direct deliveries with the upgraded workers. SQL-backed Queue drivers have additional schema and worker cutover requirements. [Queue rollout and rollback guide](https://github.com/goforj/queue/blob/v0.5.0/docs/direct-delivery-migration.md#deployment-order)
 
 ## Run a database worker
 
