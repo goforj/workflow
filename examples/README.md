@@ -24,7 +24,7 @@ The in-memory quickstart calls `Advance` directly. The SQLite quickstart uses `N
 
 ## Install in a Go app
 
-While the repository is private, include `github.com/goforj/workflow` in `GOPRIVATE` and use Git credentials with read access to the repository. Run the install command from your app's Go module.
+Run this command from your app's Go module to install Workflow and the SQLite driver.
 
 ```sh
 go get github.com/goforj/workflow github.com/goforj/workflow/driver/sqlite
