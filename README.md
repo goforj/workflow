@@ -6,7 +6,18 @@
 
 Write durable, long-running workflows as Go functions. Workflow saves named step results, wakes runs for timers and signals, and resumes them across worker restarts.
 
-<p align="center"><a href="LICENSE"><img src="docs/assets/license.svg" alt="MIT license"></a> <a href="https://github.com/goforj/workflow/releases/tag/v0.1.1"><img src="docs/assets/status.svg" alt="Workflow v0.1.1"></a> <img src="docs/assets/go-version.svg" alt="Go 1.26 or newer"></p>
+<p align="center">
+  <a href="https://pkg.go.dev/github.com/goforj/workflow"><img src="https://pkg.go.dev/badge/github.com/goforj/workflow.svg" alt="Go Reference"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT license"></a>
+  <a href="https://github.com/goforj/workflow/actions/workflows/ci.yml"><img src="https://github.com/goforj/workflow/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+  <a href="https://github.com/goforj/workflow/actions/workflows/security.yml"><img src="https://github.com/goforj/workflow/actions/workflows/security.yml/badge.svg?branch=main" alt="Security"></a>
+  <a href="https://go.dev"><img src="https://img.shields.io/badge/go-1.26%2B-blue?logo=go" alt="Go 1.26 or newer"></a>
+  <!-- goforj:release-badges:start -->
+  <a href="https://github.com/goforj/workflow/releases/latest"><img src="https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Fgoforj%2Fworkflow%2Frelease-badges%2Frelease.json&amp;query=%24.display&amp;label=version&amp;color=blue" alt="Latest GitHub release"></a>
+  <a href="https://github.com/goforj/workflow/releases"><img src="https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Fgoforj%2Fworkflow%2Frelease-badges%2Frelease.json&amp;query=%24.count&amp;label=releases&amp;color=blue" alt="Published GitHub release count"></a>
+  <!-- goforj:release-badges:end -->
+  <a href="https://codecov.io/gh/goforj/workflow"><img src="https://codecov.io/gh/goforj/workflow/graph/badge.svg?flag=unit" alt="Unit test coverage"></a>
+</p>
 
 <a name="examples"></a>
 
@@ -42,6 +53,14 @@ go -C examples/quickstart run ./approval
 ```
 
 The demo requests one review, reopens the database with a fresh worker, and prints `EXP-42: approved`. [Install in a Go app](examples#install-in-a-go-app) · [Examples](examples)
+
+## Install
+
+From your app's Go module, install Workflow with Go 1.26 or newer.
+
+```sh
+go get github.com/goforj/workflow
+```
 
 <a name="stores-and-workers"></a>
 
