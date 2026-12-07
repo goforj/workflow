@@ -17,6 +17,12 @@ Call `workflowtest.CheckStore(t.Context(), store)` with an empty disposable inst
 
 `test-pilot` stages authenticated expense requests through the SQLite application outbox. Two independent PostgreSQL worker pools process the approvals against a seeded store. The test kills a worker after the ledger acknowledges a write and promotes a synchronous standby. The producer reconnects through its existing pool and the same multi-host DSN. The replacement worker runs both definition versions. The test verifies the original decisions and a single ledger effect per idempotency key. The fixture defaults to five seconds for p95 admission lag and fifteen seconds for failover recovery. Override them with `WORKFLOW_PILOT_ADMISSION_LIMIT` and `WORKFLOW_PILOT_RECOVERY_LIMIT` as Go durations.
 
+## Run a local Workflow soak
+
+With Docker running and Go 1.27 or newer, run `make test-soak` for ten minutes of approvals per mode. Set `WORKFLOW_SOAK_DURATION` to a Go duration to change the run length. Both modes run concurrently in separate schemas on one disposable PostgreSQL instance. The second mode delivers advances through Redis and the Queue adapter.
+
+Each mode seeds 1,024 retained runs, starts up to ten approvals per second, and replaces its worker while the producer continues submitting approvals. The fixture simulates a lost export acknowledgement for one in ten runs. The report includes p95 and p99 wake-up lag for timers, signals, and retries, along with peak outstanding runs, drain time, and PostgreSQL table growth. The test verifies every result and checks that each notification and export has exactly one durable ledger entry.
+
 ## Release modules
 
 `scripts/module-manifest.txt` lists the root, SQLite, PostgreSQL, MySQL, Queue adapter, and Temporal driver as independently versioned modules. Documentation, examples, and interoperability tests are repository tooling.
