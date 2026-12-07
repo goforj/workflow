@@ -4,7 +4,9 @@
 
 # Workflow
 
-Write durable, long-running workflows as Go functions. Workflow saves named step results, wakes runs for timers and signals, and resumes them across worker restarts.
+<p align="center">
+  Write durable workflows in Go that wait for timers and signals and resume across worker restarts.
+</p>
 
 <p align="center">
   <a href="https://pkg.go.dev/github.com/goforj/workflow"><img src="https://pkg.go.dev/badge/github.com/goforj/workflow.svg" alt="Go Reference"></a>
@@ -17,6 +19,13 @@ Write durable, long-running workflows as Go functions. Workflow saves named step
   <a href="https://github.com/goforj/workflow/releases"><img src="https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Fgoforj%2Fworkflow%2Frelease-badges%2Frelease.json&amp;query=%24.count&amp;label=releases&amp;color=blue" alt="Published GitHub release count"></a>
   <!-- goforj:release-badges:end -->
   <a href="https://codecov.io/gh/goforj/workflow"><img src="https://codecov.io/gh/goforj/workflow/graph/badge.svg?flag=unit" alt="Unit test coverage"></a>
+</p>
+
+<p align="center">
+  <a href="#quick-start">Quick Start</a> ·
+  <a href="#drivers">Drivers</a> ·
+  <a href="examples/">Examples</a> ·
+  <a href="#api">API</a>
 </p>
 
 <a name="examples"></a>
