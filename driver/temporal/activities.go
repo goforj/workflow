@@ -3,7 +3,7 @@ package temporal
 import (
 	"context"
 
-	"github.com/goforj/workflow"
+	"goforj.dev/workflow"
 	"go.temporal.io/api/enums/v1"
 	historypb "go.temporal.io/api/history/v1"
 	workflowpb "go.temporal.io/api/workflow/v1"

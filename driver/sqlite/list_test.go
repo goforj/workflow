@@ -6,7 +6,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/goforj/workflow"
+	"goforj.dev/workflow"
 )
 
 // TestSQLiteListsAndWakesParkedRun checks deadline-free signals and discovery across connections.

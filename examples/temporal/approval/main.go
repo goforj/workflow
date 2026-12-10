@@ -12,8 +12,8 @@ import (
 	"os"
 	"time"
 
-	"github.com/goforj/workflow"
-	"github.com/goforj/workflow/driver/temporal"
+	"goforj.dev/workflow"
+	"goforj.dev/workflow/driver/temporal"
 	"go.temporal.io/sdk/client"
 	temporallog "go.temporal.io/sdk/log"
 	"go.temporal.io/sdk/worker"

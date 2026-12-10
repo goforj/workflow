@@ -13,8 +13,8 @@ import (
 	"time"
 
 	"github.com/go-sql-driver/mysql"
-	"github.com/goforj/workflow"
-	"github.com/goforj/workflow/workflowtest"
+	"goforj.dev/workflow"
+	"goforj.dev/workflow/workflowtest"
 )
 
 // TestMySQLStoreContracts exercises the real driver from two connection pools.

@@ -1,10 +1,10 @@
-module github.com/goforj/workflow/driver/postgres
+module goforj.dev/workflow/driver/postgres
 
 go 1.26.0
 
 require (
 	github.com/DATA-DOG/go-sqlmock v1.5.2
-	github.com/goforj/workflow v0.1.1
+	goforj.dev/workflow v0.2.0
 	github.com/jackc/pgx/v5 v5.13.0
 )
 
@@ -16,4 +16,4 @@ require (
 	golang.org/x/text v0.41.0 // indirect
 )
 
-replace github.com/goforj/workflow => ../..
+replace goforj.dev/workflow => ../..

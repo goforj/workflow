@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/goforj/workflow"
+	"goforj.dev/workflow"
 	"go.temporal.io/api/enums/v1"
 	"go.temporal.io/api/serviceerror"
 	workflowpb "go.temporal.io/api/workflow/v1"

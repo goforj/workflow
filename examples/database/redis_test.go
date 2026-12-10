@@ -12,8 +12,8 @@ import (
 
 	"github.com/goforj/queue"
 	"github.com/goforj/queue/driver/redisqueue"
-	"github.com/goforj/workflow"
-	"github.com/goforj/workflow/adapter/queue"
+	"goforj.dev/workflow"
+	"goforj.dev/workflow/adapter/queue"
 	"github.com/hibiken/asynq"
 )
 

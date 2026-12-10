@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/goforj/queue"
-	"github.com/goforj/workflow"
+	"goforj.dev/workflow"
 )
 
 // DefaultRedeliveryDelay is the retry window for a due run after one scheduler

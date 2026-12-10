@@ -17,8 +17,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/goforj/workflow"
-	"github.com/goforj/workflow/examples/intake"
+	"goforj.dev/workflow"
+	"goforj.dev/workflow/examples/intake"
 )
 
 const pilotLease = 5 * time.Second

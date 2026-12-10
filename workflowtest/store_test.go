@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/goforj/workflow"
+	"goforj.dev/workflow"
 )
 
 // TestMemoryStoreContract runs the same portable checks as the SQLite driver.

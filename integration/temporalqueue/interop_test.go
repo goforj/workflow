@@ -13,7 +13,7 @@ import (
 	"github.com/goforj/queue"
 	"github.com/goforj/queue/driver/temporalqueue"
 	"github.com/goforj/queue/queueconfig"
-	"github.com/goforj/workflow/driver/temporal"
+	"goforj.dev/workflow/driver/temporal"
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/log"
 	"go.temporal.io/sdk/worker"

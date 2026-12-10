@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/goforj/workflow"
+	"goforj.dev/workflow"
 )
 
 // Statements defines the bound queries for one SQL dialect.

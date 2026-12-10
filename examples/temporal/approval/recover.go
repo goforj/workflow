@@ -9,8 +9,8 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/goforj/workflow"
-	"github.com/goforj/workflow/driver/temporal"
+	"goforj.dev/workflow"
+	"goforj.dev/workflow/driver/temporal"
 	"go.temporal.io/api/enums/v1"
 	"go.temporal.io/sdk/client"
 	temporalerrors "go.temporal.io/sdk/temporal"

@@ -7,7 +7,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/goforj/workflow"
+	"goforj.dev/workflow"
 	"go.temporal.io/api/common/v1"
 	"go.temporal.io/api/enums/v1"
 	"go.temporal.io/api/failure/v1"

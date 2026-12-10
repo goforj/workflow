@@ -7,7 +7,7 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/goforj/workflow"
+	"goforj.dev/workflow"
 	"go.temporal.io/api/enums/v1"
 	workflowpb "go.temporal.io/api/workflow/v1"
 	"go.temporal.io/api/workflowservice/v1"

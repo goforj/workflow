@@ -7,7 +7,7 @@ import (
 	"reflect"
 	"time"
 
-	"github.com/goforj/workflow"
+	"goforj.dev/workflow"
 )
 
 // CheckStore exercises the portable Store contract against an empty disposable

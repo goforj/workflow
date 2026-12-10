@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/goforj/workflow"
+	"goforj.dev/workflow"
 )
 
 type skippedRun struct {

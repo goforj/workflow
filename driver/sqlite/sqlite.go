@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/goforj/workflow"
+	"goforj.dev/workflow"
 	"modernc.org/sqlite"
 )
 

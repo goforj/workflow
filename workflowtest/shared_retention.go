@@ -5,7 +5,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/goforj/workflow"
+	"goforj.dev/workflow"
 )
 
 // retainedStore joins the operations needed to check retention across connections.

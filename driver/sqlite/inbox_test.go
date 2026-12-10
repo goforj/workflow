@@ -5,7 +5,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/goforj/workflow"
+	"goforj.dev/workflow"
 )
 
 // TestSQLiteInboxSurvivesReopen checks that a new worker reads the saved first

@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"log"
 
-	"github.com/goforj/workflow"
+	"goforj.dev/workflow"
 )
 
 // Vote is one reviewer's decision on an expense.

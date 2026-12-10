@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/goforj/workflow"
-	"github.com/goforj/workflow/workflowtest"
+	"goforj.dev/workflow"
+	"goforj.dev/workflow/workflowtest"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
 )

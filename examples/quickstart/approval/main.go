@@ -9,8 +9,8 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/goforj/workflow"
-	"github.com/goforj/workflow/driver/sqlite"
+	"goforj.dev/workflow"
+	"goforj.dev/workflow/driver/sqlite"
 )
 
 const approval = workflow.Definition[string, string]("expense-approval.v1")

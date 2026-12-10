@@ -9,8 +9,8 @@ import (
 	"time"
 
 	"github.com/go-sql-driver/mysql"
-	"github.com/goforj/workflow"
-	"github.com/goforj/workflow/internal/sqlstore"
+	"goforj.dev/workflow"
+	"goforj.dev/workflow/internal/sqlstore"
 )
 
 // SchemaV1 defines the initial MySQL schema for caller-managed migrations.

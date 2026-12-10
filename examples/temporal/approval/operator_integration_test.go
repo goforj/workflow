@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/goforj/workflow"
-	"github.com/goforj/workflow/driver/temporal"
+	"goforj.dev/workflow"
+	"goforj.dev/workflow/driver/temporal"
 	"go.temporal.io/api/enums/v1"
 	"go.temporal.io/sdk/activity"
 	temporalerrors "go.temporal.io/sdk/temporal"

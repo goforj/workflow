@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"sync"
 
-	"github.com/goforj/workflow"
+	"goforj.dev/workflow"
 )
 
 // StepOutcome provides one scripted call's value or error.

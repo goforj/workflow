@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/goforj/workflow"
-	"github.com/goforj/workflow/workflowtest"
+	"goforj.dev/workflow"
+	"goforj.dev/workflow/workflowtest"
 )
 
 // TestSQLiteSharedStoreContract runs the same contract used by networked stores.

@@ -44,8 +44,8 @@ package main
 import (
 	"database/sql"
 
-	"github.com/goforj/workflow"
-	"github.com/goforj/workflow/driver/$1"
+	"goforj.dev/workflow"
+	"goforj.dev/workflow/driver/$1"
 	_ "$sdk"
 )
 
@@ -70,31 +70,31 @@ for composition in core sqlite postgres mysql queue temporal combined; do
 	esac
 	case "$composition" in
 		core)
-			go mod edit -require="github.com/goforj/workflow@$version"
+			go mod edit -require="goforj.dev/workflow@$version"
 			cp "$repo_root/examples/quickstart/main.go" main.go
 			;;
 		sqlite)
-			go mod edit -require="github.com/goforj/workflow/driver/sqlite@$version"
+			go mod edit -require="goforj.dev/workflow/driver/sqlite@$version"
 			cp "$repo_root/examples/quickstart/approval/main.go" main.go
 			;;
 		postgres|mysql)
-			go mod edit -require="github.com/goforj/workflow/driver/$composition@$version"
+			go mod edit -require="goforj.dev/workflow/driver/$composition@$version"
 			write_sql_consumer "$composition"
 			;;
 		queue)
-			go mod edit -require="github.com/goforj/workflow/adapter/queue@$version"
+			go mod edit -require="goforj.dev/workflow/adapter/queue@$version"
 			cp "$repo_root/examples/queue/main.go" main.go
 			;;
 		temporal)
-			go mod edit -require="github.com/goforj/workflow/driver/temporal@$version"
+			go mod edit -require="goforj.dev/workflow/driver/temporal@$version"
 			copy_temporal_example .
 			;;
 		combined)
-			go mod edit -require="github.com/goforj/workflow/driver/sqlite@$version" \
-				-require="github.com/goforj/workflow/driver/postgres@$version" \
-				-require="github.com/goforj/workflow/driver/mysql@$version" \
-				-require="github.com/goforj/workflow/adapter/queue@$version" \
-				-require="github.com/goforj/workflow/driver/temporal@$version"
+			go mod edit -require="goforj.dev/workflow/driver/sqlite@$version" \
+				-require="goforj.dev/workflow/driver/postgres@$version" \
+				-require="goforj.dev/workflow/driver/mysql@$version" \
+				-require="goforj.dev/workflow/adapter/queue@$version" \
+				-require="goforj.dev/workflow/driver/temporal@$version"
 			mkdir approval database queue temporal
 			cp "$repo_root/examples/quickstart/approval/main.go" approval/main.go
 			copy_database_example database/
@@ -107,29 +107,29 @@ for composition in core sqlite postgres mysql queue temporal combined; do
 		printf 'Unexpected module replacement in %s consumer\n' "$composition" >&2
 		exit 1
 	fi
-	verify_module github.com/goforj/workflow
+	verify_module goforj.dev/workflow
 	if [ "$composition" = core ]; then
 		modules=$(go list -m -f '{{.Path}}' all)
-		expected=$(printf '%s\n' example.com/workflow-release-check/core github.com/goforj/workflow)
+		expected=$(printf '%s\n' example.com/workflow-release-check/core goforj.dev/workflow)
 		if [ "$modules" != "$expected" ]; then
 			printf 'Core consumer selected extra modules:\n%s\n' "$modules" >&2
 			exit 1
 		fi
 	fi
 	case "$composition" in
-		sqlite|combined) verify_module github.com/goforj/workflow/driver/sqlite ;;
+		sqlite|combined) verify_module goforj.dev/workflow/driver/sqlite ;;
 	esac
 	case "$composition" in
-		postgres|combined) verify_module github.com/goforj/workflow/driver/postgres ;;
+		postgres|combined) verify_module goforj.dev/workflow/driver/postgres ;;
 	esac
 	case "$composition" in
-		mysql|combined) verify_module github.com/goforj/workflow/driver/mysql ;;
+		mysql|combined) verify_module goforj.dev/workflow/driver/mysql ;;
 	esac
 	case "$composition" in
-		queue|combined) verify_module github.com/goforj/workflow/adapter/queue ;;
+		queue|combined) verify_module goforj.dev/workflow/adapter/queue ;;
 	esac
 	case "$composition" in
-		temporal|combined) verify_module github.com/goforj/workflow/driver/temporal ;;
+		temporal|combined) verify_module goforj.dev/workflow/driver/temporal ;;
 	esac
 	go mod verify
 	case "$composition" in

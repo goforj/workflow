@@ -1,4 +1,4 @@
-module github.com/goforj/workflow/docs
+module goforj.dev/workflow/docs
 
 go 1.26.0
 

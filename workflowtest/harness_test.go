@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/goforj/workflow"
+	"goforj.dev/workflow"
 )
 
 // TestHarnessDrivesSignalsAndDeadlines runs both outcomes through the real engine.

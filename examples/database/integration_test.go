@@ -20,8 +20,8 @@ import (
 
 	"github.com/go-sql-driver/mysql"
 	"github.com/goforj/queue"
-	"github.com/goforj/workflow"
-	"github.com/goforj/workflow/adapter/queue"
+	"goforj.dev/workflow"
+	"goforj.dev/workflow/adapter/queue"
 )
 
 var databases = []string{"sqlite", "postgres", "mysql"}
