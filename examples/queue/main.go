@@ -8,9 +8,9 @@ import (
 	"log"
 	"time"
 
-	"github.com/goforj/queue"
-	"github.com/goforj/workflow"
-	"github.com/goforj/workflow/adapter/queue"
+	"goforj.dev/queue"
+	"goforj.dev/workflow"
+	"goforj.dev/workflow/adapter/queue"
 )
 
 var dispatchErrors = expvar.NewInt("workflow_queue_dispatch_errors")

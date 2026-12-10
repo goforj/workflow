@@ -11,12 +11,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/goforj/workflow"
-	"github.com/goforj/workflow/driver/temporal"
 	"go.temporal.io/api/enums/v1"
 	"go.temporal.io/sdk/activity"
 	temporalerrors "go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/worker"
+	"goforj.dev/workflow"
+	"goforj.dev/workflow/driver/temporal"
 )
 
 // TestTemporalOperatorFindsFailedRuns checks native filtering and pagination,

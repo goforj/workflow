@@ -1,18 +1,18 @@
-module github.com/goforj/workflow/examples
+module goforj.dev/workflow/examples
 
 go 1.27.0
 
 require (
 	github.com/go-sql-driver/mysql v1.10.2
-	github.com/goforj/queue v0.5.0
-	github.com/goforj/queue/driver/redisqueue v0.5.0
-	github.com/goforj/workflow v0.1.1
-	github.com/goforj/workflow/adapter/queue v0.1.1
-	github.com/goforj/workflow/driver/mysql v0.1.1
-	github.com/goforj/workflow/driver/postgres v0.1.1
-	github.com/goforj/workflow/driver/sqlite v0.1.1
 	github.com/hibiken/asynq v0.26.0
 	github.com/jackc/pgx/v5 v5.13.0
+	goforj.dev/queue v0.6.0
+	goforj.dev/queue/driver/redisqueue v0.6.0
+	goforj.dev/workflow v0.2.0
+	goforj.dev/workflow/adapter/queue v0.2.0
+	goforj.dev/workflow/driver/mysql v0.2.0
+	goforj.dev/workflow/driver/postgres v0.2.0
+	goforj.dev/workflow/driver/sqlite v0.2.0
 )
 
 require (
@@ -41,12 +41,12 @@ require (
 	modernc.org/sqlite v1.63.0 // indirect
 )
 
-replace github.com/goforj/workflow => ..
+replace goforj.dev/workflow => ..
 
-replace github.com/goforj/workflow/driver/sqlite => ../driver/sqlite
+replace goforj.dev/workflow/driver/sqlite => ../driver/sqlite
 
-replace github.com/goforj/workflow/driver/postgres => ../driver/postgres
+replace goforj.dev/workflow/driver/postgres => ../driver/postgres
 
-replace github.com/goforj/workflow/driver/mysql => ../driver/mysql
+replace goforj.dev/workflow/driver/mysql => ../driver/mysql
 
-replace github.com/goforj/workflow/adapter/queue => ../adapter/queue
+replace goforj.dev/workflow/adapter/queue => ../adapter/queue

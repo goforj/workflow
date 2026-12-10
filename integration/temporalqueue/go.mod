@@ -1,14 +1,14 @@
-module github.com/goforj/workflow/integration/temporalqueue
+module goforj.dev/workflow/integration/temporalqueue
 
 go 1.27.0
 
 require (
-	github.com/goforj/queue v0.5.0
-	github.com/goforj/queue/driver/temporalqueue v0.5.0
-	github.com/goforj/workflow v0.1.1
-	github.com/goforj/workflow/adapter/queue v0.1.1
-	github.com/goforj/workflow/driver/temporal v0.1.1
 	go.temporal.io/sdk v1.45.0
+	goforj.dev/queue v0.6.0
+	goforj.dev/queue/driver/temporalqueue v0.6.0
+	goforj.dev/workflow v0.2.0
+	goforj.dev/workflow/adapter/queue v0.2.0
+	goforj.dev/workflow/driver/temporal v0.2.0
 )
 
 require (
@@ -24,7 +24,7 @@ require (
 	github.com/stretchr/testify v1.12.1 // indirect
 	go.temporal.io/api v1.62.12 // indirect
 	go.yaml.in/yaml/v3 v3.0.5 // indirect
-	golang.org/x/net v0.63.0 // indirect
+	golang.org/x/net v0.64.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/sys v0.50.0 // indirect
 	golang.org/x/text v0.44.0 // indirect
@@ -35,8 +35,8 @@ require (
 	google.golang.org/protobuf v1.36.12 // indirect
 )
 
-replace github.com/goforj/workflow => ../..
+replace goforj.dev/workflow => ../..
 
-replace github.com/goforj/workflow/driver/temporal => ../../driver/temporal
+replace goforj.dev/workflow/driver/temporal => ../../driver/temporal
 
-replace github.com/goforj/workflow/adapter/queue => ../../adapter/queue
+replace goforj.dev/workflow/adapter/queue => ../../adapter/queue

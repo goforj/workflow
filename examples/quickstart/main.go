@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"log"
 
-	"github.com/goforj/workflow"
+	"goforj.dev/workflow"
 )
 
 // begin approval-signal

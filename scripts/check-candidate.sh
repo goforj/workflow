@@ -21,5 +21,5 @@ go -C "$repo/docs" run ./candidateproxy "$repo" "$revision" "$target/source" "$t
 printf 'Checking Workflow candidate %s from %s\n' "$version" "$revision"
 export GOPROXY="file://$target/proxy,https://proxy.golang.org"
 export GONOPROXY=none
-export GONOSUMDB="github.com/goforj/workflow,github.com/goforj/workflow/*${GONOSUMDB:+,$GONOSUMDB}"
+export GONOSUMDB="goforj.dev/workflow,goforj.dev/workflow/*${GONOSUMDB:+,$GONOSUMDB}"
 sh "$target/source/scripts/check-release.sh" "$version"

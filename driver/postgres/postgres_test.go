@@ -6,7 +6,7 @@ import (
 	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
-	"github.com/goforj/workflow"
+	"goforj.dev/workflow"
 )
 
 // TestPostgresMigrateFailure rolls back each interrupted schema installation.

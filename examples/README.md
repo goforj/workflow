@@ -27,7 +27,7 @@ The in-memory quickstart calls `Advance` directly. The SQLite quickstart uses `N
 Run this command from your app's Go module to install Workflow and the SQLite driver.
 
 ```sh
-go get github.com/goforj/workflow github.com/goforj/workflow/driver/sqlite
+go get goforj.dev/workflow goforj.dev/workflow/driver/sqlite
 ```
 
 Use the same typed definition in the producer and worker. Open the shared SQLite file in each process, register the message schemas on the producer, and register the handler on the worker before running `NewWorker`. Use the same setup with a shared PostgreSQL or MySQL store for workers on multiple hosts. [SQLite approval](quickstart/approval/main.go) · [Split producer and worker](#split-the-producer-and-worker) · [SQL setup](../docs/runtime.md#storage)

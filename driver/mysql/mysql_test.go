@@ -8,7 +8,7 @@ import (
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/go-sql-driver/mysql"
-	"github.com/goforj/workflow"
+	"goforj.dev/workflow"
 )
 
 // TestMySQLMigrateSchema verifies schema errors and keeps pool ownership with the caller.

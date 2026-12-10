@@ -12,7 +12,7 @@ import (
 	"strconv"
 	"syscall"
 
-	"github.com/goforj/workflow"
+	"goforj.dev/workflow"
 )
 
 // main supports a local demo and commands for separate producers and workers.

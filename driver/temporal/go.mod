@@ -1,11 +1,11 @@
-module github.com/goforj/workflow/driver/temporal
+module goforj.dev/workflow/driver/temporal
 
 go 1.26.0
 
 require (
-	github.com/goforj/workflow v0.1.1
 	go.temporal.io/api v1.62.12
 	go.temporal.io/sdk v1.45.0
+	goforj.dev/workflow v0.2.0
 	google.golang.org/grpc v1.85.0
 	google.golang.org/protobuf v1.36.12
 )
@@ -33,4 +33,4 @@ require (
 	gopkg.in/yaml.v3 v3.0.1 // indirect
 )
 
-replace github.com/goforj/workflow => ../..
+replace goforj.dev/workflow => ../..

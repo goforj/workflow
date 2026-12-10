@@ -1,9 +1,9 @@
-module github.com/goforj/workflow/driver/sqlite
+module goforj.dev/workflow/driver/sqlite
 
 go 1.26.0
 
 require (
-	github.com/goforj/workflow v0.1.1
+	goforj.dev/workflow v0.2.0
 	modernc.org/sqlite v1.63.0
 )
 
@@ -19,4 +19,4 @@ require (
 	modernc.org/memory v1.12.1 // indirect
 )
 
-replace github.com/goforj/workflow => ../..
+replace goforj.dev/workflow => ../..

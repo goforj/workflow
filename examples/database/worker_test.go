@@ -10,7 +10,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/goforj/workflow"
+	"goforj.dev/workflow"
 )
 
 // TestWorkerDrainsActivePage checks the concurrency limit and shutdown admission boundary.

@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/goforj/workflow"
+	"goforj.dev/workflow"
 )
 
 type reportingTB struct {

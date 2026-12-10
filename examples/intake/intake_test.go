@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/goforj/workflow"
-	"github.com/goforj/workflow/driver/sqlite"
+	"goforj.dev/workflow"
+	"goforj.dev/workflow/driver/sqlite"
 )
 
 // TestIntakeCommitsBeforeSubmission runs an approval with separate producer and worker connections.

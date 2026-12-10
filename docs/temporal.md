@@ -66,11 +66,11 @@ See the [runnable recovery example](../examples/temporal/approval/recover.go) fo
 
 ## Run alongside Queue workers
 
-The [GoForj Queue Temporal driver](https://github.com/goforj/queue/blob/v0.5.0/docs/temporal.md) transports ordinary Queue jobs. Create an application-owned SDK worker for native workflows and activities, and give it a task queue separate from Queue's job transport. Register native definitions on that worker before starting runs. Pass its SDK client and task queue to `temporal.New`.
+The [GoForj Queue Temporal driver](https://github.com/goforj/queue/blob/v0.6.0/docs/temporal.md) transports ordinary Queue jobs. Create an application-owned SDK worker for native workflows and activities, and give it a task queue separate from Queue's job transport. Register native definitions on that worker before starting runs. Pass its SDK client and task queue to `temporal.New`.
 
 You can borrow Queue's SDK client with `temporalqueue.Client(q)`. The [interoperability test](../integration/temporalqueue/interop_test.go) starts an application-owned worker on a separate task queue and runs both a Queue job and a native workflow through the same client. Stop the application-owned worker before shutting down Queue, because Queue owns that client. With an application-owned SDK client, stop every worker that borrows it before closing it.
 
-When upgrading from Queue v0.4.1, move `Config.Register` registrations to the application-owned SDK worker for new executions. Keep compatible workers polling the old task queue until existing native executions finish. Changing a new execution's task queue does not move an existing execution. Follow the [Queue cutover guide](https://github.com/goforj/queue/blob/v0.5.0/docs/direct-delivery-migration.md#queue-v041-orchestration-cutover) for Queue's retired orchestration APIs.
+When upgrading from Queue v0.4.1, move `Config.Register` registrations to the application-owned SDK worker for new executions. Keep compatible workers polling the old task queue until existing native executions finish. Changing a new execution's task queue does not move an existing execution. Follow the [Queue cutover guide](https://github.com/goforj/queue/blob/v0.6.0/docs/direct-delivery-migration.md#queue-v041-orchestration-cutover) for Queue's retired orchestration APIs.
 
 The ordinary [Workflow Queue adapter](../adapter/queue/queue.go) still dispatches advancement jobs through Queue. Workflow's store owns checkpoints and scheduling on that path. The [adapter integration test](../integration/temporalqueue/adapter_test.go) runs it over Queue's Temporal job transport.
 

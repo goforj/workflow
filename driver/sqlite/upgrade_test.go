@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/goforj/workflow"
+	"goforj.dev/workflow"
 )
 
 // TestSQLiteResumesPreviousStateVersions opens a database created before the finish index existed.

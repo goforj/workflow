@@ -12,11 +12,11 @@ import (
 	"os"
 	"time"
 
-	"github.com/goforj/workflow"
-	"github.com/goforj/workflow/driver/temporal"
 	"go.temporal.io/sdk/client"
 	temporallog "go.temporal.io/sdk/log"
 	"go.temporal.io/sdk/worker"
+	"goforj.dev/workflow"
+	"goforj.dev/workflow/driver/temporal"
 )
 
 // main runs the native approval workflow against a Temporal development service.

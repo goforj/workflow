@@ -2,7 +2,7 @@ codecov:
   require_ci_to_pass: true
 
 fixes:
-  - "github.com/goforj/workflow/::"
+  - "goforj.dev/workflow/::"
 
 coverage:
   precision: 2

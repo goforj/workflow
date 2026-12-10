@@ -7,7 +7,7 @@ import (
 	"log"
 	"time"
 
-	"github.com/goforj/workflow"
+	"goforj.dev/workflow"
 )
 
 const workerConcurrency = 4

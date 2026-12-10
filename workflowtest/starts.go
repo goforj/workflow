@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"sync"
 
-	"github.com/goforj/workflow"
+	"goforj.dev/workflow"
 )
 
 // StartCall records one request submitted by application code.

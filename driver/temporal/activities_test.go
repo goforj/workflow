@@ -7,7 +7,6 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/goforj/workflow"
 	"go.temporal.io/api/common/v1"
 	"go.temporal.io/api/enums/v1"
 	"go.temporal.io/api/failure/v1"
@@ -15,6 +14,7 @@ import (
 	workflowpb "go.temporal.io/api/workflow/v1"
 	"go.temporal.io/api/workflowservice/v1"
 	"go.temporal.io/sdk/client"
+	"goforj.dev/workflow"
 )
 
 type historyStub struct {

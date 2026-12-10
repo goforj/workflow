@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/goforj/workflow"
+	"goforj.dev/workflow"
 )
 
 // TestDatabaseCheckReplayBufferedMessages verifies read-only rollout checks across separate connections.

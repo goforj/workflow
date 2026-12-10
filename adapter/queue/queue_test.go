@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/goforj/queue"
-	"github.com/goforj/workflow"
+	"goforj.dev/queue"
+	"goforj.dev/workflow"
 )
 
 // TestAdapterAdvancesAndResumes uses Queue's synchronous worker and the normal dispatch path.

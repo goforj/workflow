@@ -1,10 +1,10 @@
-module github.com/goforj/workflow/examples/quickstart
+module goforj.dev/workflow/examples/quickstart
 
 go 1.26.0
 
 require (
-	github.com/goforj/workflow v0.1.1
-	github.com/goforj/workflow/driver/sqlite v0.1.1
+	goforj.dev/workflow v0.2.0
+	goforj.dev/workflow/driver/sqlite v0.2.0
 )
 
 require (
@@ -20,6 +20,6 @@ require (
 	modernc.org/sqlite v1.63.0 // indirect
 )
 
-replace github.com/goforj/workflow => ../..
+replace goforj.dev/workflow => ../..
 
-replace github.com/goforj/workflow/driver/sqlite => ../../driver/sqlite
+replace goforj.dev/workflow/driver/sqlite => ../../driver/sqlite

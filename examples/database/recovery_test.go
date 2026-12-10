@@ -13,9 +13,9 @@ import (
 	"time"
 
 	"github.com/go-sql-driver/mysql"
-	"github.com/goforj/workflow"
-	mysqlstore "github.com/goforj/workflow/driver/mysql"
-	"github.com/goforj/workflow/driver/postgres"
+	"goforj.dev/workflow"
+	mysqlstore "goforj.dev/workflow/driver/mysql"
+	"goforj.dev/workflow/driver/postgres"
 )
 
 // TestDatabaseLostConnection aborts a blocked write on an identified fixture session.

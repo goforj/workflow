@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/goforj/workflow"
+	"goforj.dev/workflow"
 )
 
 // TestOperatorCommands checks the real command path against a persistent store.

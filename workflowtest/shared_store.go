@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/goforj/workflow"
+	"goforj.dev/workflow"
 )
 
 // CheckSharedStore checks visibility, scan ordering, and competing revisions

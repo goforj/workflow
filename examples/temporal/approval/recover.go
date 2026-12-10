@@ -9,12 +9,12 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/goforj/workflow"
-	"github.com/goforj/workflow/driver/temporal"
 	"go.temporal.io/api/enums/v1"
 	"go.temporal.io/sdk/client"
 	temporalerrors "go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/worker"
+	"goforj.dev/workflow"
+	"goforj.dev/workflow/driver/temporal"
 )
 
 // recoverApproval runs the same native definition before and after repairing the ledger.

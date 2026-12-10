@@ -14,13 +14,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/goforj/workflow"
-	"github.com/goforj/workflow/driver/temporal"
 	"go.temporal.io/api/enums/v1"
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/log"
 	temporalerrors "go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/worker"
+	"goforj.dev/workflow"
+	"goforj.dev/workflow/driver/temporal"
 )
 
 // TestTemporalApprovalSurvivesWorkerExit proves the replacement worker can use

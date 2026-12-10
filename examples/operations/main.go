@@ -7,7 +7,7 @@ import (
 	"log"
 	"time"
 
-	"github.com/goforj/workflow"
+	"goforj.dev/workflow"
 )
 
 // Invoice is the reference and total sent to the accounting service.

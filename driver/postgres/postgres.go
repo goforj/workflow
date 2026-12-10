@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/goforj/workflow"
-	"github.com/goforj/workflow/internal/sqlstore"
+	"goforj.dev/workflow"
+	"goforj.dev/workflow/internal/sqlstore"
 )
 
 const (

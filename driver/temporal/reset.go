@@ -4,10 +4,10 @@ import (
 	"context"
 	"errors"
 
-	"github.com/goforj/workflow"
 	"go.temporal.io/api/common/v1"
 	"go.temporal.io/api/enums/v1"
 	"go.temporal.io/api/workflowservice/v1"
+	"goforj.dev/workflow"
 )
 
 // ErrResetAcceptanceUnknown indicates the service may have started a replacement

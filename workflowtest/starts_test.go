@@ -6,8 +6,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/goforj/workflow"
-	"github.com/goforj/workflow/workflowtest"
+	"goforj.dev/workflow"
+	"goforj.dev/workflow/workflowtest"
 )
 
 // TestStartRecorder checks application injection, input ownership, and concurrent calls.

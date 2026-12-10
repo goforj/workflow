@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/goforj/workflow"
+	"goforj.dev/workflow"
 )
 
 // Schema creates the application and outbox tables for the SQLite example.

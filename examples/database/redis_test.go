@@ -10,11 +10,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/goforj/queue"
-	"github.com/goforj/queue/driver/redisqueue"
-	"github.com/goforj/workflow"
-	"github.com/goforj/workflow/adapter/queue"
 	"github.com/hibiken/asynq"
+	"goforj.dev/queue"
+	"goforj.dev/queue/driver/redisqueue"
+	"goforj.dev/workflow"
+	"goforj.dev/workflow/adapter/queue"
 )
 
 // TestRedisPublicationAndRedelivery exercises both queued work and missed publication across broker restarts.

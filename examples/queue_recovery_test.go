@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/goforj/queue"
-	"github.com/goforj/workflow"
-	"github.com/goforj/workflow/adapter/queue"
-	"github.com/goforj/workflow/driver/sqlite"
+	"goforj.dev/queue"
+	"goforj.dev/workflow"
+	"goforj.dev/workflow/adapter/queue"
+	"goforj.dev/workflow/driver/sqlite"
 )
 
 // TestQueueRecoversSQLiteWorkflow exercises the adapter through the same database

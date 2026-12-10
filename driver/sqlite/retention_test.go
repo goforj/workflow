@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/goforj/workflow"
-	"github.com/goforj/workflow/workflowtest"
+	"goforj.dev/workflow"
+	"goforj.dev/workflow/workflowtest"
 )
 
 // TestPortableStoreContract applies the shared contract to the actual database.

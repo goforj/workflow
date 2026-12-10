@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://pkg.go.dev/github.com/goforj/workflow"><img src="https://pkg.go.dev/badge/github.com/goforj/workflow.svg" alt="Go Reference"></a>
+  <a href="https://pkg.go.dev/goforj.dev/workflow"><img src="https://pkg.go.dev/badge/goforj.dev/workflow.svg" alt="Go Reference"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT license"></a>
   <a href="https://github.com/goforj/workflow/actions/workflows/ci.yml"><img src="https://github.com/goforj/workflow/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
   <a href="https://github.com/goforj/workflow/actions/workflows/security.yml"><img src="https://github.com/goforj/workflow/actions/workflows/security.yml/badge.svg?branch=main" alt="Security"></a>
@@ -68,7 +68,7 @@ The demo requests one review, reopens the database with a fresh worker, and prin
 From your app's Go module, install Workflow with Go 1.26 or newer.
 
 ```sh
-go get github.com/goforj/workflow
+go get goforj.dev/workflow
 ```
 
 <a name="stores-and-workers"></a>

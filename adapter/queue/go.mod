@@ -1,10 +1,10 @@
-module github.com/goforj/workflow/adapter/queue
+module goforj.dev/workflow/adapter/queue
 
 go 1.27.0
 
 require (
-	github.com/goforj/queue v0.5.0
-	github.com/goforj/workflow v0.1.1
+	goforj.dev/queue v0.6.0
+	goforj.dev/workflow v0.2.0
 )
 
-replace github.com/goforj/workflow => ../..
+replace goforj.dev/workflow => ../..

@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/goforj/queue"
-	"github.com/goforj/workflow"
+	"goforj.dev/queue"
+	"goforj.dev/workflow"
 )
 
 const soakApproval = workflow.Definition[string, []string]("expense.soak.v1")
