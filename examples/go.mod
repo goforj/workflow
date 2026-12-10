@@ -4,10 +4,10 @@ go 1.27.0
 
 require (
 	github.com/go-sql-driver/mysql v1.10.2
-	github.com/goforj/queue v0.5.0
-	github.com/goforj/queue/driver/redisqueue v0.5.0
 	github.com/hibiken/asynq v0.26.0
 	github.com/jackc/pgx/v5 v5.13.0
+	goforj.dev/queue v0.6.0
+	goforj.dev/queue/driver/redisqueue v0.6.0
 	goforj.dev/workflow v0.2.0
 	goforj.dev/workflow/adapter/queue v0.2.0
 	goforj.dev/workflow/driver/mysql v0.2.0

@@ -19,7 +19,7 @@ import (
 	"time"
 
 	"github.com/go-sql-driver/mysql"
-	"github.com/goforj/queue"
+	"goforj.dev/queue"
 	"goforj.dev/workflow"
 	"goforj.dev/workflow/adapter/queue"
 )

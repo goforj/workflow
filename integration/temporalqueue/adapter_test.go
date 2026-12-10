@@ -11,11 +11,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/goforj/queue"
-	"github.com/goforj/queue/driver/temporalqueue"
-	"github.com/goforj/queue/queueconfig"
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/log"
+	"goforj.dev/queue"
+	"goforj.dev/queue/driver/temporalqueue"
+	"goforj.dev/queue/queueconfig"
 	"goforj.dev/workflow"
 	"goforj.dev/workflow/adapter/queue"
 )

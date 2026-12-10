@@ -1,2 +1,2 @@
-github.com/goforj/queue v0.5.0 h1:yz45h6hPI0fSKbW/oIJ6a5TDjSol860ItKuV5Mhh6fY=
-github.com/goforj/queue v0.5.0/go.mod h1:vAY3YzD8pa9vznD7QBq+BkvKt8FXt05j9hhBxEAzsfY=
+goforj.dev/queue v0.6.0 h1:t0KtijnKpmmBLKvc+b5C4dgeZCjaXn++HliEKBienMk=
+goforj.dev/queue v0.6.0/go.mod h1:/+/yMiQEyA09KG5U1SY3P8jxu2dLDA+P4oYLdJDjv6Y=

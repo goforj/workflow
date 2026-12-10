@@ -7,11 +7,11 @@ import (
 	"fmt"
 	"os"
 
+	_ "github.com/jackc/pgx/v5/stdlib"
 	"goforj.dev/workflow"
 	"goforj.dev/workflow/driver/mysql"
 	"goforj.dev/workflow/driver/postgres"
 	"goforj.dev/workflow/driver/sqlite"
-	_ "github.com/jackc/pgx/v5/stdlib"
 )
 
 type database struct{ name, dsn string }

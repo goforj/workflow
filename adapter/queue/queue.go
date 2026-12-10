@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/goforj/queue"
+	"goforj.dev/queue"
 	"goforj.dev/workflow"
 )
 

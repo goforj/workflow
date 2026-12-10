@@ -8,10 +8,10 @@ import (
 	"io"
 	"time"
 
-	"goforj.dev/workflow/driver/temporal"
 	"go.temporal.io/api/enums/v1"
 	"go.temporal.io/sdk/client"
 	temporalerrors "go.temporal.io/sdk/temporal"
+	"goforj.dev/workflow/driver/temporal"
 )
 
 // diagnoseApproval starts a deliberately failing run and locates it by definition and status.

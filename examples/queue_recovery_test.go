@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/goforj/queue"
+	"goforj.dev/queue"
 	"goforj.dev/workflow"
 	"goforj.dev/workflow/adapter/queue"
 	"goforj.dev/workflow/driver/sqlite"
