@@ -13,11 +13,11 @@ import (
 	"github.com/goforj/queue"
 	"github.com/goforj/queue/driver/temporalqueue"
 	"github.com/goforj/queue/queueconfig"
-	"goforj.dev/workflow/driver/temporal"
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/log"
 	"go.temporal.io/sdk/worker"
 	"go.temporal.io/sdk/workflow"
+	"goforj.dev/workflow/driver/temporal"
 )
 
 type report struct {

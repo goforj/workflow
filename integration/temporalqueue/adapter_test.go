@@ -14,10 +14,10 @@ import (
 	"github.com/goforj/queue"
 	"github.com/goforj/queue/driver/temporalqueue"
 	"github.com/goforj/queue/queueconfig"
-	"goforj.dev/workflow"
-	"goforj.dev/workflow/adapter/queue"
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/log"
+	"goforj.dev/workflow"
+	"goforj.dev/workflow/adapter/queue"
 )
 
 // TestQueueAdapterUsesTemporalTransport preserves the ordinary advancement-job

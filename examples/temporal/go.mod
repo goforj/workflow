@@ -3,10 +3,10 @@ module goforj.dev/workflow/examples/temporal
 go 1.26.0
 
 require (
-	goforj.dev/workflow v0.2.0
-	goforj.dev/workflow/driver/temporal v0.2.0
 	go.temporal.io/api v1.62.12
 	go.temporal.io/sdk v1.45.0
+	goforj.dev/workflow v0.2.0
+	goforj.dev/workflow/driver/temporal v0.2.0
 )
 
 require (

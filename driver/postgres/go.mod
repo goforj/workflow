@@ -4,8 +4,8 @@ go 1.26.0
 
 require (
 	github.com/DATA-DOG/go-sqlmock v1.5.2
-	goforj.dev/workflow v0.2.0
 	github.com/jackc/pgx/v5 v5.13.0
+	goforj.dev/workflow v0.2.0
 )
 
 require (

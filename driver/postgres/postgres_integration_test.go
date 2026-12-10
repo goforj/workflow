@@ -12,10 +12,10 @@ import (
 	"testing"
 	"time"
 
-	"goforj.dev/workflow"
-	"goforj.dev/workflow/workflowtest"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
+	"goforj.dev/workflow"
+	"goforj.dev/workflow/workflowtest"
 )
 
 // TestPostgresStoreContracts exercises the real driver from two connection pools.
